@@ -1,0 +1,532 @@
+import { World, ATTACK, type Tone } from './core/world';
+import { Renderer } from './ui/render';
+import { DIR_VECTORS, dirFromDelta, type Dir } from './core/types';
+import { planExplore } from './core/autoexplore';
+import { TAG_DEFS } from './core/tags';
+
+const params = new URLSearchParams(location.search);
+const seedParam = Number(params.get('seed'));
+const startSeed =
+  Number.isFinite(seedParam) && seedParam > 0 ? Math.floor(seedParam) : 1000 + Math.floor(Math.random() * 900000);
+
+const world = new World(startSeed);
+let hover: { x: number; y: number } | null = null;
+
+/** One tile per tick, slow enough to watch and to interrupt. */
+const AUTO_STEP_MS = 45;
+/** Driven by its own timer, not the render loop: stepping must not depend on frames being drawn. */
+const auto: { on: boolean; timer: number | null } = { on: false, timer: null };
+
+const $ = <T extends HTMLElement>(id: string): T => {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`missing #${id}`);
+  return el as T;
+};
+
+const el = {
+  seed: $('seed'),
+  clock: $('clock'),
+  turn: $('turn'),
+  vitals: $('vitals'),
+  preview: $('preview'),
+  timeline: $('timeline'),
+  log: $('log'),
+  cmd: $<HTMLInputElement>('cmd'),
+  banner: $('banner'),
+  canvas: $<HTMLCanvasElement>('game'),
+};
+
+const renderer = new Renderer(el.canvas);
+(window as unknown as { renderer: Renderer }).renderer = renderer;
+(window as unknown as { planExplore: typeof planExplore }).planExplore = planExplore;
+const logBox = document.createElement('div');
+logBox.id = 'loglines';
+el.log.innerHTML = '<h4>Log</h4>';
+el.log.appendChild(logBox);
+
+window.addEventListener('resize', () => renderer.resize());
+
+// ------------------------------------------------------------------ HUD
+
+function syncUI(): void {
+  el.seed.textContent = String(world.seed);
+  el.clock.textContent = String(world.scheduler.subticks);
+  el.turn.textContent = String(world.turn);
+
+  const p = world.player;
+  const hpPct = Math.max(0, (p.hp / p.maxHp) * 100);
+  const enPct = Math.min(100, (p.energy / 200) * 100);
+  const canHit = world.canAttack();
+
+  el.vitals.innerHTML = `
+    <h4>You</h4>
+    <div class="row"><span>vitality</span><span>${p.hp} / ${p.maxHp}</span></div>
+    <div class="bar hp ${hpPct < 40 ? 'low' : ''}"><i style="width:${hpPct}%"></i></div>
+    <div class="row"><span>tempo</span><span>${Math.floor(p.energy)} / 200</span></div>
+    <div class="bar energy"><i style="width:${enPct}%"></i></div>
+    <div class="row"><span>attack</span><span style="color:${canHit ? '#d6e2ee' : '#ff6b5d'}">${ATTACK.label} · ${ATTACK.damage} for ${ATTACK.cost}</span></div>
+    <div class="row"><span>facing</span><span>${p.facing.toUpperCase()}</span></div>
+  `;
+
+  el.preview.innerHTML = renderPreview();
+
+  const upcoming = world.scheduler.peek(7);
+  el.timeline.innerHTML =
+    '<h4>Next up <span style="color:#3f4f5e">(tempo order)</span></h4>' +
+    '<div class="timeline">' +
+    upcoming
+      .map((e) => `<span class="tick ${e.faction === 'player' ? 'player' : 'enemy'}">${e.faction === 'player' ? 'you' : e.name}</span>`)
+      .join('') +
+    '</div>';
+
+  const lines = world.log.slice(-160);
+  const stamp = String(lines[lines.length - 1]?.id ?? 0);
+  if (logBox.childElementCount !== lines.length || logBox.dataset.stamp !== stamp) {
+    logBox.dataset.stamp = stamp;
+    logBox.innerHTML = lines.map((l) => `<div class="${l.tone}">${escapeHtml(l.text)}</div>`).join('');
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  if (world.gameOver) {
+    el.banner.hidden = false;
+    el.banner.innerHTML = 'you die<small>press R to reset the room</small>';
+  } else {
+    el.banner.hidden = true;
+  }
+}
+
+function renderPreview(): string {
+  const p = world.player;
+  const h = '<h4>Preview</h4>';
+
+  if (!world.canPlayerAct()) {
+    return h + `<div class="line">${world.gameOver ? 'The room is still.' : 'Waiting on the world…'}</div>`;
+  }
+
+  if (!world.canAttack()) {
+    return (
+      h +
+      `<div class="line"><b>${ATTACK.label}</b> costs ${ATTACK.cost}; you have ${Math.floor(p.energy)}.</div>` +
+      `<div class="line">hold <kbd>space</kbd> to bank 50 tempo and let the room move</div>`
+    );
+  }
+
+  if (hover) {
+    const target = world.actorAt(hover.x, hover.y);
+    if (target && target.faction !== 'player') {
+      const preview = world.previewAttack(p, target);
+      const counter = world.counterOf(target);
+      const rows: string[] = [];
+      rows.push(`<div class="line"><b>${ATTACK.label}</b> · ${preview.cost} tempo</div>`);
+      rows.push(
+        `<div class="line">${target.name} ${target.hp} → <b>${preview.targetHpAfter}</b> ${preview.kill ? '<span class="kill">(dies)</span>' : `(−${preview.total})`}</div>`,
+      );
+      if (preview.flanked) rows.push(`<div class="line good">outside its guard: +${preview.bonus}</div>`);
+      rows.push(
+        `<div class="line">it is <b>${target.perception}</b>${target.perception === 'unaware' ? ' — it has not seen you' : ''}</div>`,
+      );
+      if (counter) rows.push(`<div class="line">it answers with <span class="hit">${counter.damage}</span></div>`);
+      else rows.push(`<div class="line">out of its reach right now</div>`);
+      rows.push(`<div class="line">tempo after: <b>${Math.max(0, Math.floor(p.energy - preview.cost))}</b></div>`);
+      return h + rows.join('');
+    }
+
+    const dx = hover.x - p.x;
+    const dy = hover.y - p.y;
+    if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) {
+      if (world.grid.isWall(hover.x, hover.y)) return h + '<div class="line">solid wall</div>';
+      return (
+        h +
+        `<div class="line">step → <b>${hover.x}, ${hover.y}</b> · 100 tempo</div>` +
+        `<div class="line">tempo after: <b>${Math.max(0, Math.floor(p.energy - 100))}</b></div>`
+      );
+    }
+    return h + `<div class="line">${hover.x}, ${hover.y} — too far to step</div>`;
+  }
+
+  return h + '<div class="line">hover a tile to see the odds</div>' + '<div class="line">bump an enemy to strike it</div>';
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
+}
+
+// ------------------------------------------------------------------ actions
+
+function afterPlayerAction(): void {
+  world.turn++;
+  world.advance();
+  syncUI();
+}
+
+function playerMove(dir: Dir): void {
+  if (!world.canPlayerAct()) return;
+  const v = DIR_VECTORS[dir];
+  const target = world.actorAt(world.player.x + v.dx, world.player.y + v.dy);
+  if (target && target.faction !== 'player') {
+    if (world.attack(world.player, target)) afterPlayerAction();
+    else syncUI();
+    return;
+  }
+  if (world.move(world.player, dir)) afterPlayerAction();
+  else syncUI();
+}
+
+function playerHold(): void {
+  if (!world.canPlayerAct()) return;
+  world.hold();
+  world.advance();
+  syncUI();
+}
+
+// ------------------------------------------------------------------ auto-explore
+
+function exploredCount(): number {
+  const g = world.grid;
+  let seen = 0;
+  for (let y = 0; y < g.h; y++) for (let x = 0; x < g.w; x++) if (g.isExplored(x, y)) seen++;
+  return seen;
+}
+
+function scheduleAuto(): void {
+  if (!auto.on) return;
+  auto.timer = window.setTimeout(() => {
+    auto.timer = null;
+    if (!auto.on) return;
+    autoStep();
+    scheduleAuto();
+  }, AUTO_STEP_MS);
+}
+
+function startAuto(): void {
+  if (auto.on) return;
+  if (!world.canPlayerAct()) {
+    world.logLine('You cannot move right now.', 'muted');
+    return;
+  }
+  auto.on = true;
+  world.logLine('Auto-exploring — any key takes the hand back.', 'muted');
+  scheduleAuto();
+  syncUI();
+}
+
+function stopAuto(reason?: string): void {
+  if (!auto.on) return;
+  auto.on = false;
+  if (auto.timer !== null) {
+    clearTimeout(auto.timer);
+    auto.timer = null;
+  }
+  if (reason) world.logLine(reason, 'muted');
+  syncUI();
+}
+
+/** Walks one tile toward the nearest thing worth seeing. Every step is a real, paid turn. */
+function autoStep(): void {
+  if (!auto.on) return;
+  if (world.gameOver) return stopAuto('Auto-explore stopped.');
+  if (!world.canPlayerAct()) return;
+
+  for (const h of world.hostiles()) {
+    if (world.grid.isVisible(h.x, h.y)) return stopAuto('Auto-explore stopped — something is here.');
+  }
+
+  const plan = planExplore(world);
+  if (!plan || plan.path.length === 0) {
+    return stopAuto(`Nothing left to reveal from here — ${exploredCount()} tiles seen.`);
+  }
+
+  const next = plan.path[0];
+  const dir = dirFromDelta(next.x - world.player.x, next.y - world.player.y);
+  if (!dir) return stopAuto('Auto-explore stopped.');
+
+  const hpBefore = world.player.hp;
+  const tagsBefore = [...world.player.tags].sort().join(',');
+
+  if (!world.move(world.player, dir)) return stopAuto('Auto-explore stopped — the way is blocked.');
+  afterPlayerAction();
+
+  if (world.player.hp < hpBefore) return stopAuto('Auto-explore stopped — you are hit.');
+  if ([...world.player.tags].sort().join(',') !== tagsBefore) return stopAuto('Auto-explore stopped.');
+  if (world.gameOver) return stopAuto('Auto-explore stopped.');
+}
+
+const CODES: Record<string, Dir> = {
+  KeyW: 'n', KeyE: 'ne', KeyD: 'e', KeyC: 'se', KeyS: 's', KeyZ: 'sw', KeyA: 'w', KeyQ: 'nw',
+  ArrowUp: 'n', ArrowRight: 'e', ArrowDown: 's', ArrowLeft: 'w',
+  Numpad8: 'n', Numpad9: 'ne', Numpad6: 'e', Numpad3: 'se', Numpad2: 's', Numpad1: 'sw', Numpad4: 'w', Numpad7: 'nw',
+};
+
+window.addEventListener('keydown', (ev) => {
+  if (document.activeElement === el.cmd) {
+    if (ev.key === 'Escape') el.cmd.blur();
+    return;
+  }
+
+  if (ev.key === '`' || ev.key === '~' || ev.key === '/') {
+    ev.preventDefault();
+    el.cmd.focus();
+    return;
+  }
+
+  if (ev.key === 'o' || ev.key === 'O') {
+    ev.preventDefault();
+    if (auto.on) stopAuto('Auto-explore stopped.');
+    else startAuto();
+    return;
+  }
+
+  // Any other key takes the hand back before it does anything else.
+  if (auto.on) stopAuto('Auto-explore stopped.');
+
+  const dir = CODES[ev.code];
+  if (dir) {
+    ev.preventDefault();
+    playerMove(dir);
+    return;
+  }
+
+  if (ev.code === 'Space' || ev.key === '.') {
+    ev.preventDefault();
+    playerHold();
+    return;
+  }
+
+  if (ev.key === 'r' || ev.key === 'R') {
+    auto.on = false;
+    if (auto.timer !== null) {
+      clearTimeout(auto.timer);
+      auto.timer = null;
+    }
+    world.reset(1000 + Math.floor(Math.random() * 900000));
+    hover = null;
+    syncUI();
+  }
+});
+
+el.canvas.addEventListener('mousemove', (ev) => {
+  const t = renderer.tileAt(ev.clientX, ev.clientY);
+  const changed = !hover || hover.x !== t.x || hover.y !== t.y;
+  hover = t;
+  if (changed) syncUI();
+});
+
+el.canvas.addEventListener('mouseleave', () => {
+  hover = null;
+  syncUI();
+});
+
+el.canvas.addEventListener('click', (ev) => {
+  if (!world.canPlayerAct()) return;
+  const t = renderer.tileAt(ev.clientX, ev.clientY);
+  const target = world.actorAt(t.x, t.y);
+  if (target && target.faction !== 'player') {
+    if (Math.max(Math.abs(target.x - world.player.x), Math.abs(target.y - world.player.y)) <= 1) {
+      if (world.attack(world.player, target)) afterPlayerAction();
+      else syncUI();
+    }
+    return;
+  }
+  const dx = t.x - world.player.x;
+  const dy = t.y - world.player.y;
+  if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1 && (dx !== 0 || dy !== 0)) {
+    const step = world.stepToward(world.player, t.x, t.y);
+    if (step && step.x === t.x && step.y === t.y && world.moveTo(world.player, t.x, t.y, step.dir)) {
+      afterPlayerAction();
+    }
+    return;
+  }
+  const step = world.stepToward(world.player, t.x, t.y);
+  if (step && world.moveTo(world.player, step.x, step.y, step.dir)) afterPlayerAction();
+});
+
+// ------------------------------------------------------------------ debug console
+
+function out(text: string, tone: Tone = 'debug'): void {
+  world.logLine(text, tone);
+}
+
+function nearbyGoblin() {
+  const list = world.hostiles();
+  if (list.length === 0) return null;
+  return list.sort(
+    (a, b) =>
+      Math.max(Math.abs(a.x - world.player.x), Math.abs(a.y - world.player.y)) -
+      Math.max(Math.abs(b.x - world.player.x), Math.abs(b.y - world.player.y)),
+  )[0];
+}
+
+const HELP = [
+  'help · state · rules · why · tags',
+  'spawn [n] · kill · heal · god · reveal',
+  'tp <x> <y> · energy <n> · speed <pct>',
+  'tag <self|nearest> add|remove <tag>',
+  'reset [seed] · explore · stop',
+];
+
+function runCommand(raw: string): void {
+  const parts = raw.trim().split(/\s+/).filter(Boolean);
+  const cmd = (parts.shift() ?? '').toLowerCase();
+  const a = parts;
+
+  switch (cmd) {
+    case '':
+      break;
+    case 'help':
+      HELP.forEach((line) => out(line));
+      break;
+    case 'state': {
+      out(`seed ${world.seed} · clock ${world.scheduler.subticks} · turn ${world.turn} · current ${world.current?.name ?? '—'}`);
+      for (const e of world.entities) {
+        if (e.kind !== 'actor') continue;
+        out(
+          `#${e.id} ${e.name} hp ${e.hp}/${e.maxHp} energy ${Math.floor(e.energy)} speed ${e.speed} ` +
+            `face ${e.facing} perc ${e.perception} tags [${[...e.tags].join(', ')}]`,
+        );
+      }
+      break;
+    }
+    case 'rules':
+      world.bus.rules.forEach((r) => out(`${r.id.padEnd(14)} ${r.type.padEnd(9)} p${String(r.priority).padEnd(3)} ${r.describe}`));
+      break;
+    case 'why':
+      if (world.bus.trace.length === 0) out('(no reactions since the last action)');
+      world.bus.trace.forEach((t) => out(t));
+      break;
+    case 'tags': {
+      const counts = new Map<string, number>();
+      for (const e of world.entities) for (const t of e.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
+      TAG_DEFS.forEach((t) => out(`${t.name.padEnd(13)} ${t.kind.padEnd(14)} ×${counts.get(t.name) ?? 0}  ${t.note}`));
+      break;
+    }
+    case 'explore':
+      startAuto();
+      break;
+    case 'stop':
+      stopAuto('Auto-explore stopped.');
+      break;
+    case 'spawn': {
+      const n = Math.max(1, Math.min(12, Number(a[0] ?? 1) || 1));
+      let spawned = 0;
+      for (let i = 0; i < n; i++) if (world.spawnGoblinNear()) spawned++;
+      out(`spawned ${spawned} goblin(s)`);
+      break;
+    }
+    case 'kill': {
+      const g = nearbyGoblin();
+      if (!g) {
+        out('nothing to kill');
+        break;
+      }
+      world.debugKill(g);
+      break;
+    }
+    case 'heal':
+      world.player.hp = world.player.maxHp;
+      out('healed', 'good');
+      break;
+    case 'god':
+      world.debug.god = !world.debug.god;
+      out(`god mode ${world.debug.god ? 'on' : 'off'}`);
+      break;
+    case 'reveal':
+      world.debug.reveal = !world.debug.reveal;
+      out(`reveal ${world.debug.reveal ? 'on' : 'off'}`);
+      break;
+    case 'tp': {
+      const x = Number(a[0]);
+      const y = Number(a[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || world.grid.isWall(x, y)) {
+        out('usage: tp <x> <y> (floor tile)');
+        break;
+      }
+      world.player.x = x;
+      world.player.y = y;
+      world.refresh();
+      out(`teleported to ${x}, ${y}`);
+      break;
+    }
+    case 'energy': {
+      const n = Number(a[0]);
+      if (!Number.isFinite(n)) {
+        out('usage: energy <n>');
+        break;
+      }
+      world.current = world.player;
+      world.player.energy = Math.max(0, Math.min(200, n));
+      world.player.readyAt = 100;
+      out(`tempo set to ${world.player.energy}`);
+      break;
+    }
+    case 'speed': {
+      const n = Number(a[0]);
+      if (!Number.isFinite(n)) {
+        out('usage: speed <pct>');
+        break;
+      }
+      world.player.speed = Math.max(10, Math.min(300, n));
+      out(`speed set to ${world.player.speed}`);
+      break;
+    }
+    case 'tag': {
+      const who = a[0];
+      const verb = a[1];
+      const tag = a[2];
+      if (!tag || (verb !== 'add' && verb !== 'remove')) {
+        out('usage: tag <self|nearest> add|remove <tag>');
+        break;
+      }
+      const target = who === 'self' ? world.player : nearbyGoblin();
+      if (!target) {
+        out('no target');
+        break;
+      }
+      if (verb === 'add') target.tags.add(tag);
+      else target.tags.delete(tag);
+      out(`${target.name} tags: [${[...target.tags].join(', ')}]`);
+      break;
+    }
+    case 'reset': {
+      const s = Number(a[0]);
+      world.reset(Number.isFinite(s) && s > 0 ? Math.floor(s) : 1000 + Math.floor(Math.random() * 900000));
+      hover = null;
+      out(`room reseeded: ${world.seed}`);
+      break;
+    }
+    case 'clear':
+      world.log = [];
+      break;
+    default:
+      out(`unknown command: ${cmd} — try help`, 'warn');
+  }
+
+  world.refresh();
+  syncUI();
+}
+
+el.cmd.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    const value = el.cmd.value;
+    el.cmd.value = '';
+    out(`› ${value}`, 'muted');
+    runCommand(value);
+    ev.preventDefault();
+  }
+});
+
+// ------------------------------------------------------------------ loop
+
+function frame(): void {
+  world.shake *= 0.86;
+  for (const e of world.entities) if (e.flash > 0) e.flash = Math.max(0, e.flash - 0.09);
+  renderer.draw(world, { hover });
+  requestAnimationFrame(frame);
+}
+
+world.logLine('You step into a cold room. Something is breathing at the far end.', 'muted');
+out('rung 0/1 slice — type help for the console', 'muted');
+syncUI();
+requestAnimationFrame(frame);
+
+// Debug handle for DevTools / scripted smoke tests. The in-game console is the normal way in.
+(window as unknown as { delver: World }).delver = world;

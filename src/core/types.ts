@@ -1,0 +1,77 @@
+export type Dir = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
+export type Perception = 'unaware' | 'suspicious' | 'tracking' | 'engaged';
+export type Faction = 'player' | 'goblin' | 'neutral';
+export type EntityKind = 'actor' | 'prop';
+
+export const DIR_ORDER: Dir[] = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'];
+
+export const DIR_VECTORS: Record<Dir, { dx: number; dy: number }> = {
+  n: { dx: 0, dy: -1 },
+  ne: { dx: 1, dy: -1 },
+  e: { dx: 1, dy: 0 },
+  se: { dx: 1, dy: 1 },
+  s: { dx: 0, dy: 1 },
+  sw: { dx: -1, dy: 1 },
+  w: { dx: -1, dy: 0 },
+  nw: { dx: -1, dy: -1 },
+};
+
+export function dirFromDelta(dx: number, dy: number): Dir | null {
+  const sx = Math.sign(dx);
+  const sy = Math.sign(dy);
+  for (const d of DIR_ORDER) {
+    const v = DIR_VECTORS[d];
+    if (v.dx === sx && v.dy === sy) return d;
+  }
+  return null;
+}
+
+/** The three directions a creature is guarding: its facing plus the two adjacent to it. */
+export function frontArc(facing: Dir): Dir[] {
+  const i = DIR_ORDER.indexOf(facing);
+  return [DIR_ORDER[(i + 7) % 8], DIR_ORDER[i], DIR_ORDER[(i + 1) % 8]];
+}
+
+export function inFrontArc(facing: Dir, from: Dir): boolean {
+  return frontArc(facing).includes(from);
+}
+
+export type Intent =
+  | { type: 'attack'; x: number; y: number; damage: number }
+  | { type: 'move'; x: number; y: number }
+  | { type: 'wait'; x: number; y: number };
+
+export interface Entity {
+  id: number;
+  kind: EntityKind;
+  name: string;
+  tags: Set<string>;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  /** Tempo bank. Actions cost from this; the scheduler tops it up. 100 = one standard turn. */
+  energy: number;
+  /** Speed as a percentage of normal (100 = normal). */
+  speed: number;
+  /** Tempo this actor needs before the scheduler offers it a turn. Raised to bank for a big action. */
+  readyAt: number;
+  facing: Dir;
+  faction: Faction;
+  alive: boolean;
+  glyph: string;
+  color: string;
+  perception: Perception;
+  lastKnown: { x: number; y: number } | null;
+  intent: Intent | null;
+  flash: number;
+}
+
+export interface GameEvent {
+  type: string;
+  source?: Entity;
+  target?: Entity;
+  data: Record<string, number | string | boolean | undefined>;
+  seq: number;
+  depth: number;
+}

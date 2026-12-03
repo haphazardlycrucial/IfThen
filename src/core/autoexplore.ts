@@ -107,9 +107,11 @@ export function planExploreAs(world: World, policy: ExplorePolicy = 'nearest'): 
     }
   }
 
+  // Only actors block movement (moveTo checks walls and actorAt, not props), so a brazier
+  // on a junction must not be treated as a wall — that stranded whole branches.
   const occupied = new Uint8Array(n);
   for (const e of world.entities) {
-    if (!e.alive || e === start) continue;
+    if (e.kind !== 'actor' || !e.alive || e === start) continue;
     if (g.inBounds(e.x, e.y)) occupied[g.idx(e.x, e.y)] = 1;
   }
 
@@ -206,11 +208,13 @@ export function planExploreAs(world: World, policy: ExplorePolicy = 'nearest'): 
 }
 
 /**
- * Measured best of seven policies on 128x80 dungeons, 8 seeds: fewest steps to fully
- * explore. Nearest-plus-continue-in-the-current-direction beat plain nearest by ~1.8%
- * (1812 vs 1845 mean steps); reveal-value and sight-simulation policies both lost.
- * See bench/explore.ts.
+ * Cross-tested against five dungeon archetypes (bench/explore.ts, 10 seeds each): classic
+ * rooms, a one-cell maze, cellular caverns, a dead-end hub, and a looped lattice.
+ * Plain nearest wins the normalised comparison — 1.00 average ratio, best on 3 of 5 types,
+ * never more than 1% behind on the others. Momentum only wins the maze (where raw step
+ * counts are largest, which flatters it on an un-normalised average), and value / sight /
+ * biggest / depth-first all lose outright. See the bench for the numbers.
  */
 export function planExplore(world: World): ExplorePlan | null {
-  return planExploreAs(world, 'momentum');
+  return planExploreAs(world, 'nearest');
 }

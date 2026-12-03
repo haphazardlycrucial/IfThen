@@ -1,4 +1,4 @@
-import { World, ATTACK, type Tone } from './core/world';
+import { World, ATTACK, DUNGEON_STYLES, type DungeonStyle, type Tone } from './core/world';
 import { Renderer } from './ui/render';
 import { DIR_VECTORS, dirFromDelta, type Dir } from './core/types';
 import { planExplore } from './core/autoexplore';
@@ -362,6 +362,7 @@ const HELP = [
   'tp <x> <y> · energy <n> · speed <pct>',
   'tag <self|nearest> add|remove <tag>',
   'reset [seed] · explore · stop',
+  'style classic|maze|cavern|hub|lattice',
 ];
 
 function runCommand(raw: string): void {
@@ -405,6 +406,23 @@ function runCommand(raw: string): void {
     case 'stop':
       stopAuto('Auto-explore stopped.');
       break;
+    case 'style': {
+      const name = (a[0] ?? '').toLowerCase() as DungeonStyle;
+      if (!DUNGEON_STYLES.includes(name)) {
+        out(`style: ${DUNGEON_STYLES.join(' · ')}`);
+        break;
+      }
+      auto.on = false;
+      if (auto.timer !== null) {
+        clearTimeout(auto.timer);
+        auto.timer = null;
+      }
+      world.reset(world.seed, name);
+      hover = null;
+      syncUI();
+      out(`dungeon style → ${name}`);
+      break;
+    }
     case 'spawn': {
       const n = Math.max(1, Math.min(12, Number(a[0] ?? 1) || 1));
       let spawned = 0;

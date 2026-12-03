@@ -24,6 +24,10 @@ interface Room {
   h: number;
 }
 
+/** Five deliberately different pathway problems. */
+export type DungeonStyle = 'classic' | 'maze' | 'cavern' | 'hub' | 'lattice';
+export const DUNGEON_STYLES: DungeonStyle[] = ['classic', 'maze', 'cavern', 'hub', 'lattice'];
+
 /** One attack for now. Postures come back when they differ in kind, not in size. */
 export const ATTACK = { cost: 100, damage: 9, label: 'Strike', verb: 'strike', verb3: 'strikes' } as const;
 
@@ -43,6 +47,7 @@ const cheb = (a: { x: number; y: number }, b: { x: number; y: number }): number 
 
 export class World {
   seed: number;
+  style: DungeonStyle;
   grid: Grid;
   scheduler: Scheduler;
   bus: Bus;
@@ -61,8 +66,9 @@ export class World {
   private nextId = 1;
   private logSeq = 1;
 
-  constructor(seed: number) {
+  constructor(seed: number, style: DungeonStyle = 'classic') {
     this.seed = seed;
+    this.style = style;
     this.grid = new Grid(GRID_W, GRID_H);
     this.scheduler = new Scheduler();
     this.bus = new Bus();
@@ -73,8 +79,9 @@ export class World {
 
   // ---------------------------------------------------------------- setup
 
-  reset(seed: number): void {
+  reset(seed: number, style: DungeonStyle = this.style): void {
     this.seed = seed;
+    this.style = style;
     this.grid = new Grid(GRID_W, GRID_H);
     this.scheduler = new Scheduler();
     this.bus = new Bus();
@@ -93,13 +100,12 @@ export class World {
   }
 
   private build(): void {
-    const rooms = this.generateDungeon();
-    const start = rooms[0] ?? { x: 2, y: 2, w: 4, h: 4 };
+    const layout = this.generateLayout();
 
     this.player = this.spawn({
       name: 'delver',
-      x: start.x + Math.floor(start.w / 2),
-      y: start.y + Math.floor(start.h / 2),
+      x: layout.spawn.x,
+      y: layout.spawn.y,
       glyph: '@',
       color: '#6ee7b7',
       hp: 30,
@@ -112,10 +118,269 @@ export class World {
 
     if (SPAWN_ENEMIES) this.spawnGoblin(this.player.x + 4, this.player.y);
 
-    this.placeBraziers(rooms);
+    this.placeBraziers();
 
     this.refresh();
     this.advance();
+  }
+
+  private generateLayout(): { rooms: Room[]; spawn: { x: number; y: number } } {
+    switch (this.style) {
+      case 'maze':
+        return this.generateMaze();
+      case 'cavern':
+        return this.generateCavern();
+      case 'hub':
+        return this.generateHub();
+      case 'lattice':
+        return this.generateLattice();
+      default: {
+        const rooms = this.generateDungeon();
+        const start = rooms[0] ?? { x: 2, y: 2, w: 4, h: 4 };
+        return {
+          rooms,
+          spawn: { x: start.x + Math.floor(start.w / 2), y: start.y + Math.floor(start.h / 2) },
+        };
+      }
+    }
+  }
+
+  /** A one-cell-wide labyrinth: one forced route, a dead end at every wrong turn. */
+  private generateMaze(): { rooms: Room[]; spawn: { x: number; y: number } } {
+    const g = this.grid;
+    g.fill(true);
+
+    const stack: Array<[number, number]> = [[1, 1]];
+    g.setWall(1, 1, false);
+
+    while (stack.length > 0) {
+      const [x, y] = stack[stack.length - 1];
+      const dirs: Array<[number, number]> = [[2, 0], [-2, 0], [0, 2], [0, -2]];
+      for (let i = dirs.length - 1; i > 0; i--) {
+        const j = this.rng.int(i + 1);
+        const tmp = dirs[i];
+        dirs[i] = dirs[j];
+        dirs[j] = tmp;
+      }
+
+      let advanced = false;
+      for (const [dx, dy] of dirs) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 1 || ny < 1 || nx >= g.w - 1 || ny >= g.h - 1) continue;
+        if (!g.isWall(nx, ny)) continue;
+        g.setWall(x + dx / 2, y + dy / 2, false);
+        g.setWall(nx, ny, false);
+        stack.push([nx, ny]);
+        advanced = true;
+        break;
+      }
+      if (!advanced) stack.pop();
+    }
+
+    // Knock a few walls through so it is not a perfect tree.
+    for (let i = 0; i < 240; i++) {
+      const x = 1 + this.rng.int(g.w - 2);
+      const y = 1 + this.rng.int(g.h - 2);
+      if (!g.isWall(x, y)) continue;
+      const through =
+        (!g.isWall(x - 1, y) && !g.isWall(x + 1, y)) || (!g.isWall(x, y - 1) && !g.isWall(x, y + 1));
+      if (through) g.setWall(x, y, false);
+    }
+
+    return { rooms: [], spawn: { x: 1, y: 1 } };
+  }
+
+  /** Cellular-automaton cave: wide open blobs with long, indirect sight lines. */
+  private generateCavern(): { rooms: Room[]; spawn: { x: number; y: number } } {
+    const g = this.grid;
+    for (let y = 0; y < g.h; y++) {
+      for (let x = 0; x < g.w; x++) {
+        const edge = x < 2 || y < 2 || x >= g.w - 2 || y >= g.h - 2;
+        g.setWall(x, y, edge || this.rng.chance(0.45));
+      }
+    }
+
+    const next = new Uint8Array(g.w * g.h);
+    for (let pass = 0; pass < 4; pass++) {
+      for (let y = 0; y < g.h; y++) {
+        for (let x = 0; x < g.w; x++) {
+          let walls = 0;
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              if (dx === 0 && dy === 0) continue;
+              const nx = x + dx;
+              const ny = y + dy;
+              if (!g.inBounds(nx, ny) || g.isWall(nx, ny)) walls++;
+            }
+          }
+          next[g.idx(x, y)] = walls > 4 ? 1 : 0;
+        }
+      }
+      for (let y = 0; y < g.h; y++) {
+        for (let x = 0; x < g.w; x++) {
+          const edge = x < 2 || y < 2 || x >= g.w - 2 || y >= g.h - 2;
+          g.setWall(x, y, edge || next[g.idx(x, y)] === 1);
+        }
+      }
+    }
+
+    return { rooms: [], spawn: this.keepLargestRegion() };
+  }
+
+  /** A central hall with long dead-end spokes: every wrong branch is a walk back. */
+  private generateHub(): { rooms: Room[]; spawn: { x: number; y: number } } {
+    const g = this.grid;
+    g.fill(true);
+    const rooms: Room[] = [];
+
+    const hall: Room = { x: (g.w >> 1) - 7, y: (g.h >> 1) - 5, w: 14, h: 10 };
+    this.carveRect(hall);
+    rooms.push(hall);
+
+    const cx = hall.x + Math.floor(hall.w / 2);
+    const cy = hall.y + Math.floor(hall.h / 2);
+    const spokes = 9 + this.rng.int(6);
+
+    for (let i = 0; i < spokes; i++) {
+      const angle = (i / spokes) * Math.PI * 2 + this.rng.next01() * 0.4;
+      const dx = Math.cos(angle);
+      const dy = Math.sin(angle);
+      const len = 14 + this.rng.int(22);
+
+      let ex = cx;
+      let ey = cy;
+      for (let t = 1; t <= len; t++) {
+        const x = Math.round(cx + dx * t);
+        const y = Math.round(cy + dy * t);
+        if (x < 3 || y < 3 || x >= g.w - 3 || y >= g.h - 3) break;
+        g.setWall(x, y, false);
+        g.setWall(x + 1, y, false);
+        ex = x;
+        ey = y;
+      }
+
+      const room: Room = { x: Math.max(2, ex - 2), y: Math.max(2, ey - 1), w: 6, h: 4 };
+      if (room.x + room.w >= g.w - 1 || room.y + room.h >= g.h - 1) continue;
+      this.carveRect(room);
+      rooms.push(room);
+    }
+
+    return { rooms, spawn: { x: cx, y: cy } };
+  }
+
+  /** A grid of small rooms with doors: dozens of loops, so almost no route is forced. */
+  private generateLattice(): { rooms: Room[]; spawn: { x: number; y: number } } {
+    const g = this.grid;
+    g.fill(true);
+    const rooms: Room[] = [];
+
+    const cw = 10;
+    const ch = 8;
+    for (let y0 = 2; y0 + 6 <= g.h - 2; y0 += ch) {
+      for (let x0 = 2; x0 + 8 <= g.w - 2; x0 += cw) {
+        const room: Room = { x: x0, y: y0, w: 8, h: 6 };
+        this.carveRect(room);
+        rooms.push(room);
+
+        if (x0 + cw + 8 <= g.w - 2 && this.rng.chance(0.85)) {
+          const dy = y0 + 2 + this.rng.int(2);
+          g.setWall(x0 + 8, dy, false);
+          g.setWall(x0 + 9, dy, false);
+        }
+        if (y0 + ch + 6 <= g.h - 2 && this.rng.chance(0.85)) {
+          const dx = x0 + 2 + this.rng.int(4);
+          g.setWall(dx, y0 + 6, false);
+          g.setWall(dx, y0 + 7, false);
+        }
+      }
+    }
+
+    this.repairConnectivity(rooms);
+    const first = rooms[0] ?? { x: 2, y: 2, w: 8, h: 6 };
+    return { rooms, spawn: { x: first.x + 4, y: first.y + 3 } };
+  }
+
+  /** Flood the open floor and wall off everything that is not the largest region. */
+  private keepLargestRegion(): { x: number; y: number } {
+    const g = this.grid;
+    const seen = new Uint8Array(g.w * g.h);
+    let best: number[] = [];
+
+    for (let i = 0; i < g.w * g.h; i++) {
+      if (seen[i]) continue;
+      const sx = i % g.w;
+      const sy = (i / g.w) | 0;
+      if (g.isWall(sx, sy)) continue;
+
+      const region: number[] = [];
+      const stack = [i];
+      seen[i] = 1;
+      while (stack.length > 0) {
+        const j = stack.pop() as number;
+        region.push(j);
+        const jx = j % g.w;
+        const jy = (j / g.w) | 0;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as Array<[number, number]>) {
+          const nx = jx + dx;
+          const ny = jy + dy;
+          if (!g.inBounds(nx, ny) || g.isWall(nx, ny)) continue;
+          const k = g.idx(nx, ny);
+          if (seen[k]) continue;
+          seen[k] = 1;
+          stack.push(k);
+        }
+      }
+      if (region.length > best.length) best = region;
+    }
+
+    const keep = new Uint8Array(g.w * g.h);
+    for (const i of best) keep[i] = 1;
+    for (let i = 0; i < g.w * g.h; i++) {
+      if (!keep[i]) g.setWall(i % g.w, (i / g.w) | 0, true);
+    }
+
+    const mid = best[Math.floor(best.length / 2)] ?? g.idx(2, 2);
+    return { x: mid % g.w, y: (mid / g.w) | 0 };
+  }
+
+  private reachableFrom(x: number, y: number): Uint8Array {
+    const g = this.grid;
+    const seen = new Uint8Array(g.w * g.h);
+    if (g.isWall(x, y)) return seen;
+    const stack = [g.idx(x, y)];
+    seen[stack[0]] = 1;
+    while (stack.length > 0) {
+      const i = stack.pop() as number;
+      const ix = i % g.w;
+      const iy = (i / g.w) | 0;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as Array<[number, number]>) {
+        const nx = ix + dx;
+        const ny = iy + dy;
+        if (!g.inBounds(nx, ny) || g.isWall(nx, ny)) continue;
+        const j = g.idx(nx, ny);
+        if (seen[j]) continue;
+        seen[j] = 1;
+        stack.push(j);
+      }
+    }
+    return seen;
+  }
+
+  /** Cut a corridor to any room the doors left stranded. */
+  private repairConnectivity(rooms: Room[]): void {
+    if (rooms.length === 0) return;
+    const ax = rooms[0].x + (rooms[0].w >> 1);
+    const ay = rooms[0].y + (rooms[0].h >> 1);
+
+    for (let i = 1; i < rooms.length; i++) {
+      const cx = rooms[i].x + (rooms[i].w >> 1);
+      const cy = rooms[i].y + (rooms[i].h >> 1);
+      const seen = this.reachableFrom(ax, ay);
+      if (seen[this.grid.idx(cx, cy)] === 1) continue;
+      this.carveH(ax, cx, ay);
+      this.carveV(ay, cy, cx);
+    }
   }
 
   /** Rooms joined by corridors, with a few loops so it is not a tree. Solid rock everywhere else. */
@@ -186,21 +451,43 @@ export class World {
     for (let y = Math.min(y0, y1); y <= Math.max(y0, y1); y++) this.grid.setWall(x, y, false);
   }
 
-  /** Braziers only ever stand in rooms, so they can never seal a corridor. */
-  private placeBraziers(rooms: Room[]): void {
-    for (const r of rooms) {
-      if (r.w < 4 || r.h < 4) continue;
-      if (!this.rng.chance(0.55)) continue;
-      const corner = this.rng.int(4);
-      const x = corner % 2 === 0 ? r.x + 1 : r.x + r.w - 2;
-      const y = corner < 2 ? r.y + 1 : r.y + r.h - 2;
-      if (this.grid.isWall(x, y)) continue;
-      if (x === this.player.x && y === this.player.y) continue;
+  /**
+   * Braziers stand on open junctions only (three or more open sides), so a prop can never
+   * seal a one-tile passage — which matters in mazes and caves as much as in rooms.
+   */
+  private placeBraziers(): void {
+    const g = this.grid;
+    const open = (x: number, y: number): boolean => g.inBounds(x, y) && !g.isWall(x, y);
+    const spots: Array<{ x: number; y: number }> = [];
+
+    for (let y = 2; y < g.h - 2; y++) {
+      for (let x = 2; x < g.w - 2; x++) {
+        if (!open(x, y)) continue;
+        const sides =
+          (open(x - 1, y) ? 1 : 0) + (open(x + 1, y) ? 1 : 0) + (open(x, y - 1) ? 1 : 0) + (open(x, y + 1) ? 1 : 0);
+        if (sides < 3) continue;
+        spots.push({ x, y });
+      }
+    }
+
+    for (let i = spots.length - 1; i > 0; i--) {
+      const j = this.rng.int(i + 1);
+      const tmp = spots[i];
+      spots[i] = spots[j];
+      spots[j] = tmp;
+    }
+
+    const chosen: Array<{ x: number; y: number }> = [];
+    for (const s of spots) {
+      if (chosen.length >= 12) break;
+      if (s.x === this.player.x && s.y === this.player.y) continue;
+      if (chosen.some((c) => Math.abs(c.x - s.x) + Math.abs(c.y - s.y) < 9)) continue;
+      chosen.push(s);
       this.spawn({
         kind: 'prop',
         name: 'brazier',
-        x,
-        y,
+        x: s.x,
+        y: s.y,
         glyph: '◍',
         color: '#f2b03c',
         hp: 1,

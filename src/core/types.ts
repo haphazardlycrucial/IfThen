@@ -62,7 +62,10 @@ export interface Entity {
   glyph: string;
   color: string;
   perception: Perception;
+  /** Where the enemy last saw the player, so it can chase. */
   lastKnown: { x: number; y: number } | null;
+  /** Where the player last saw the enemy. Memory for the map, never a live position. */
+  seenAt?: { x: number; y: number } | null;
   intent: Intent | null;
   flash: number;
 }

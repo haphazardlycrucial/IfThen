@@ -1,6 +1,6 @@
 import { World, DUNGEON_STYLES, type DungeonStyle } from '../src/core/world';
 import { planExploreAs, type ExplorePolicy } from '../src/core/autoexplore';
-import { dirFromDelta } from '../src/core/types';
+import { takeStep } from './harness';
 
 const POLICIES: ExplorePolicy[] = (process.env.POLICIES ?? 'nearest,momentum,value,sight,biggest,deep').split(',') as ExplorePolicy[];
 const SEEDS: number[] = (process.env.SEEDS ?? '7,21,44,123,500')
@@ -45,10 +45,7 @@ function run(seed: number, style: DungeonStyle, policy: ExplorePolicy): Result {
         capped = true;
         break;
       }
-      const dir = dirFromDelta(step.x - w.player.x, step.y - w.player.y);
-      if (!dir || !w.move(w.player, dir)) break;
-      w.turn++;
-      w.advance();
+      if (!takeStep(w, step)) break;
       steps++;
       progressed = true;
     }

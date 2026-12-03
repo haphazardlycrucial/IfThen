@@ -101,6 +101,7 @@ export class World {
 
   private build(): void {
     const layout = this.generateLayout();
+    const doors = this.placeDoors(layout.rooms);
 
     this.player = this.spawn({
       name: 'delver',
@@ -115,6 +116,8 @@ export class World {
       faction: 'player',
       facing: 'e',
     });
+
+    this.barDoors({ x: this.player.x, y: this.player.y }, doors);
 
     if (SPAWN_ENEMIES) this.spawnGoblin(this.player.x + 4, this.player.y);
 
@@ -344,7 +347,8 @@ export class World {
     return { x: mid % g.w, y: (mid / g.w) | 0 };
   }
 
-  private reachableFrom(x: number, y: number): Uint8Array {
+  /** One flood fill for both questions: what is joined up, and what is joined up ignoring bars. */
+  private reachableFrom(x: number, y: number, blockBars = false): Uint8Array {
     const g = this.grid;
     const seen = new Uint8Array(g.w * g.h);
     if (g.isWall(x, y)) return seen;
@@ -357,7 +361,7 @@ export class World {
       for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as Array<[number, number]>) {
         const nx = ix + dx;
         const ny = iy + dy;
-        if (!g.inBounds(nx, ny) || g.isWall(nx, ny)) continue;
+        if (!g.inBounds(nx, ny) || g.isWall(nx, ny) || (blockBars && g.isBarredDoor(nx, ny))) continue;
         const j = g.idx(nx, ny);
         if (seen[j]) continue;
         seen[j] = 1;
@@ -365,6 +369,12 @@ export class World {
       }
     }
     return seen;
+  }
+
+  /** A leaf with no other door touching it: the only kind that can carry a bar. */
+  private isLoneLeaf(x: number, y: number): boolean {
+    const g = this.grid;
+    return !g.isDoor(x - 1, y) && !g.isDoor(x + 1, y) && !g.isDoor(x, y - 1) && !g.isDoor(x, y + 1);
   }
 
   /** Cut a corridor to any room the doors left stranded. */
@@ -421,6 +431,199 @@ export class World {
     }
 
     return rooms;
+  }
+
+  /**
+   * Doors stand in mouths only: the tile (or the pair of tiles) between a room's floor and the
+   * corridor that serves it. The test is geometric, not a guess about the generator — a mouth is
+   * a floor tile with room on one side and corridor on the other, and its opening has to end in
+   * solid rock on both flanks. That last part is what stops a door appearing where a corridor
+   * merely runs past a room, or at an L-bend, or in the middle of a corridor between two rooms.
+   *
+   * Widths of one become single doors; widths of two are the natural double doors (wide spoke
+   * corridors), and a single can widen into a pair by opening the rock beside it.
+   */
+  private placeDoors(rooms: Room[]): Array<{ x: number; y: number; ax: number; ay: number }> {
+    const placedDoors: Array<{ x: number; y: number; ax: number; ay: number }> = [];
+    if (rooms.length === 0) return placedDoors;
+    const g = this.grid;
+    const W = g.w;
+    const H = g.h;
+
+    // 1-based room id per tile, 0 for anything that is not room floor.
+    const roomOf = new Int16Array(W * H);
+    rooms.forEach((r, i) => {
+      for (let y = r.y; y < r.y + r.h; y++) {
+        for (let x = r.x; x < r.x + r.w; x++) {
+          if (g.inBounds(x, y)) roomOf[g.idx(x, y)] = i + 1;
+        }
+      }
+    });
+
+    const roomAt = (x: number, y: number): number => (g.inBounds(x, y) ? roomOf[g.idx(x, y)] : 0);
+    const open = (x: number, y: number): boolean => g.inBounds(x, y) && !g.isWall(x, y);
+    const NEIGH4: Array<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+    interface Mouth {
+      x: number;
+      y: number;
+      /** Unit vector from the mouth toward the room it serves. */
+      ax: number;
+      ay: number;
+      room: number;
+    }
+
+    const mouths = new Map<number, Mouth>();
+    for (let y = 2; y < H - 2; y++) {
+      for (let x = 2; x < W - 2; x++) {
+        if (!open(x, y) || roomAt(x, y) !== 0) continue;
+        for (const [ax, ay] of NEIGH4) {
+          const room = roomAt(x + ax, y + ay);
+          if (room === 0) continue;
+          const outX = x - ax;
+          const outY = y - ay;
+          if (!open(outX, outY) || roomAt(outX, outY) !== 0) continue;
+          mouths.set(g.idx(x, y), { x, y, ax, ay, room });
+          break;
+        }
+      }
+    }
+    if (mouths.size === 0) return placedDoors;
+
+    const doorCount = new Map<number, number>();
+    /** One door per room at most: each room keeps one mouth plain, so a door is a moment. */
+    const MAX_PER_ROOM = 1;
+    /** Two doors closer than this read as a doorway sandwich rather than two moments. */
+    const MIN_DOOR_GAP = 12;
+    const farFromDoors = (tiles: Array<{ x: number; y: number }>): boolean =>
+      tiles.every((t) =>
+        placedDoors.every((p) => Math.abs(p.x - t.x) + Math.abs(p.y - t.y) >= MIN_DOOR_GAP),
+      );
+
+    const put = (m: Mouth): void => {
+      // The passage runs along (ax, ay); the leaf lies across it.
+      g.setDoor(m.x, m.y, m.ay !== 0 ? 'ns' : 'ew');
+      placedDoors.push({ x: m.x, y: m.y, ax: m.ax, ay: m.ay });
+      doorCount.set(m.room, (doorCount.get(m.room) ?? 0) + 1);
+    };
+
+    /** Open the rock beside a single doorway so it becomes a pair. Returns the second leaf. */
+    const widen = (m: Mouth): Mouth | null => {
+      const px = m.ay;
+      const py = -m.ax;
+      for (const side of [1, -1]) {
+        const ux = m.x + px * side;
+        const uy = m.y + py * side;
+        if (!farFromDoors([{ x: m.x, y: m.y }, { x: ux, y: uy }])) continue;
+        const rx = ux - m.ax;
+        const ry = uy - m.ay;
+        if (rx < 2 || ry < 2 || rx >= W - 2 || ry >= H - 2) continue;
+        if (!g.isWall(ux, uy) || !g.isWall(rx, ry)) continue;
+        if (roomAt(rx, ry) !== 0) continue;
+        if (roomAt(ux - m.ax, uy - m.ay) !== m.room) continue;
+        // The carved tile must not touch a room, or the pair would open a second one.
+        if (NEIGH4.some(([dx, dy]) => roomAt(rx + dx, ry + dy) !== 0)) continue;
+        g.setWall(rx, ry, false);
+        return { x: ux, y: uy, ax: m.ax, ay: m.ay, room: m.room };
+      }
+      return null;
+    };
+
+    // Group mouths into runs across the passage, so a two-tile opening is read as one doorway.
+    const seen = new Uint8Array(W * H);
+    for (const m of mouths.values()) {
+      if (seen[g.idx(m.x, m.y)]) continue;
+      seen[g.idx(m.x, m.y)] = 1;
+
+      const px = m.ay;
+      const py = -m.ax;
+      const run: Mouth[] = [m];
+      for (const step of [1, -1]) {
+        let cx = m.x + px * step;
+        let cy = m.y + py * step;
+        for (;;) {
+          const other = g.inBounds(cx, cy) ? mouths.get(g.idx(cx, cy)) : undefined;
+          if (!other || other.room !== m.room || other.ax !== m.ax || other.ay !== m.ay) break;
+          if (seen[g.idx(cx, cy)]) break;
+          seen[g.idx(cx, cy)] = 1;
+          if (step > 0) run.push(other);
+          else run.unshift(other);
+          cx += px * step;
+          cy += py * step;
+        }
+      }
+
+      // A doorway has rock on both flanks; anything else is a wide opening or a passing corridor.
+      if (open(run[0].x - px, run[0].y - py)) continue;
+      if (open(run[run.length - 1].x + px, run[run.length - 1].y + py)) continue;
+      if (run.length > 2) continue;
+
+      // Never a second door facing the first across a thin wall.
+      if (run.some((r) => g.isDoor(r.x - r.ax, r.y - r.ay) || g.isDoor(r.x + r.ax, r.y + r.ay))) continue;
+      if (run.some((r) => !this.isLoneLeaf(r.x, r.y))) continue;
+
+      if ((doorCount.get(run[0].room) ?? 0) >= MAX_PER_ROOM) continue;
+
+      if (run.length === 2) {
+        // Wide mouth: sometimes a pair of leaves, usually left open.
+        if (!this.rng.chance(0.45)) continue;
+        if (!farFromDoors(run)) continue;
+        put(run[0]);
+        put(run[1]);
+        continue;
+      }
+
+      const roll = this.rng.next01();
+      if (roll < 0.32) {
+        if (!farFromDoors(run)) continue;
+        put(run[0]);
+        continue;
+      }
+      if (roll < 0.42) {
+        const second = widen(run[0]);
+        if (second) {
+          put(run[0]);
+          put(second);
+        }
+      }
+    }
+
+    return placedDoors;
+  }
+
+  /**
+   * A couple of doors are barred on the far side. There is no key to find: the bar is lifted by
+   * standing inside the room and taking it off, so a barred door is a shortcut you earn by finding
+   * the other way in, not an item that happens to be lying about. If the room behind has no other
+   * entrance the bar comes back off, because a bar that seals the only way in is just a wall.
+   */
+  private barDoors(spawn: { x: number; y: number }, doors: Array<{ x: number; y: number; ax: number; ay: number }>): void {
+    if (doors.length < 4 || !this.rng.chance(0.6)) return;
+    const g = this.grid;
+
+    // Only single leaves: barring one half of a pair would leave the other half open.
+    const candidates = doors.filter(
+      (d) => Math.abs(d.x - spawn.x) + Math.abs(d.y - spawn.y) >= 14 && this.isLoneLeaf(d.x, d.y),
+    );
+    if (candidates.length === 0) return;
+
+    for (let i = candidates.length - 1; i > 0; i--) {
+      const j = this.rng.int(i + 1);
+      const t = candidates[i];
+      candidates[i] = candidates[j];
+      candidates[j] = t;
+    }
+
+    const wanted = this.rng.chance(0.4) ? 2 : 1;
+    let barred = 0;
+    for (const d of candidates) {
+      if (barred >= wanted) break;
+      const inside = { x: d.x + d.ax, y: d.y + d.ay };
+      g.barDoor(d.x, d.y, d.ax, d.ay);
+      const reach = this.reachableFrom(spawn.x, spawn.y, true);
+      if (reach[g.idx(inside.x, inside.y)] === 1) barred++;
+      else g.unbarDoor(d.x, d.y);
+    }
   }
 
   private carveRect(r: Room): void {
@@ -481,6 +684,10 @@ export class World {
     for (const s of spots) {
       if (chosen.length >= 12) break;
       if (s.x === this.player.x && s.y === this.player.y) continue;
+      if (this.entities.some((e) => e.alive && e.x === s.x && e.y === s.y)) continue;
+      // Keep doorways clear: a prop beside a leaf would read as part of it.
+      if (g.isDoor(s.x, s.y)) continue;
+      if (g.isDoor(s.x - 1, s.y) || g.isDoor(s.x + 1, s.y) || g.isDoor(s.x, s.y - 1) || g.isDoor(s.x, s.y + 1)) continue;
       if (chosen.some((c) => Math.abs(c.x - s.x) + Math.abs(c.y - s.y) < 9)) continue;
       chosen.push(s);
       this.spawn({
@@ -732,6 +939,16 @@ export class World {
     e.energy = Math.max(0, e.energy - cost);
   }
 
+  /**
+   * Repeating the same line back to back tells you nothing the first one didn't. Bumping a
+   * wall five times should read as one blocked attempt, not five.
+   */
+  private logOnce(text: string, tone: Tone = 'muted'): void {
+    const last = this.log[this.log.length - 1];
+    if (last && last.text === text) return;
+    this.logLine(text, tone);
+  }
+
   move(e: Entity, dir: Dir): boolean {
     e.facing = dir;
     const v = DIR_VECTORS[dir];
@@ -740,8 +957,17 @@ export class World {
 
   moveTo(e: Entity, x: number, y: number, dir: Dir): boolean {
     if (!e.alive) return false;
+    if (this.grid.isDoor(x, y) && !this.grid.isOpenDoor(x, y)) {
+      // F is the only thing that opens a door. Walking into one just tells you it is there.
+      if (e === this.player) {
+        this.logOnce(
+          this.canWorkDoor(e, x, y) ? 'The door is shut — F opens it.' : 'The door is barred from the far side.',
+        );
+      }
+      return false;
+    }
     if (this.grid.isWall(x, y)) {
-      this.logLine(e === this.player ? 'The way is blocked.' : `${this.The(e)} bumps the wall.`, 'muted');
+      this.logOnce(e === this.player ? 'The way is blocked.' : `${this.The(e)} bumps the wall.`);
       return false;
     }
     if (this.actorAt(x, y)) return false;
@@ -756,6 +982,51 @@ export class World {
     this.bus.emit('moved', e, undefined, { x, y });
     this.settle();
     return true;
+  }
+
+  /** A bar only answers to someone standing on the side the bar is on. */
+  private canWorkDoor(e: Entity, x: number, y: number): boolean {
+    const inside = this.grid.barredInside(x, y);
+    return !inside || (e.x === inside.x && e.y === inside.y);
+  }
+
+  /**
+   * Work a door without walking into it: the one you face first, otherwise any you are standing
+   * beside. Same beat as a step, and nothing moves — you get to see what it opens onto before
+   * committing your body to the threshold.
+   */
+  openAdjacent(): boolean {
+    if (!this.canPlayerAct()) return false;
+    const p = this.player;
+    const v = DIR_VECTORS[p.facing];
+    const front = { x: p.x + v.dx, y: p.y + v.dy };
+    const order = [front];
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as Array<[number, number]>) {
+      const t = { x: p.x + dx, y: p.y + dy };
+      if (t.x === front.x && t.y === front.y) continue;
+      order.push(t);
+    }
+
+    for (const t of order) {
+      if (!this.grid.isDoor(t.x, t.y) || this.grid.isOpenDoor(t.x, t.y)) continue;
+      const barred = this.grid.isBarredDoor(t.x, t.y);
+      if (!this.canWorkDoor(p, t.x, t.y)) {
+        this.logOnce('The door is barred from the far side.');
+        return false;
+      }
+      if (p.energy < 100) {
+        this.logLine('Not enough tempo to open the door (100).', 'muted');
+        return false;
+      }
+      if (!this.grid.openDoorAt(t.x, t.y)) return false;
+      this.spend(p, 100);
+      this.logLine(barred ? 'You lift the bar. The door swings open.' : 'You open the door.', 'muted');
+      this.settle();
+      return true;
+    }
+
+    this.logOnce('Nothing to open here.');
+    return false;
   }
 
   attack(attacker: Entity, target: Entity): boolean {
@@ -811,6 +1082,8 @@ export class World {
   updatePerception(): void {
     for (const e of this.entities) {
       if (e.kind !== 'actor' || !e.alive || e.faction === 'player') continue;
+      // Two different memories: `seenAt` is where you saw it, `lastKnown` is where it saw you.
+      if (this.grid.isVisible(e.x, e.y)) e.seenAt = { x: e.x, y: e.y };
       if (this.canSeePlayer(e)) {
         e.perception = 'engaged';
         e.lastKnown = { x: this.player.x, y: this.player.y };

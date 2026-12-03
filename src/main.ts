@@ -237,6 +237,12 @@ function autoStep(): void {
   }
 
   const next = plan.path[0];
+
+  // A shut door ends the run: opening one is your decision about what you will reveal.
+  if (world.grid.isDoor(next.x, next.y) && !world.grid.isOpenDoor(next.x, next.y)) {
+    return stopAuto('Auto-explore stopped — a door ahead.');
+  }
+
   const dir = dirFromDelta(next.x - world.player.x, next.y - world.player.y);
   if (!dir) return stopAuto('Auto-explore stopped.');
 
@@ -276,6 +282,14 @@ window.addEventListener('keydown', (ev) => {
     return;
   }
 
+  // Toggling the map does not interrupt auto-explore; it is a reading aid, not an action.
+  if (ev.key === 'm' || ev.key === 'M') {
+    ev.preventDefault();
+    world.logLine(`Minimap ${renderer.toggleMap() ? 'on' : 'off'}.`, 'muted');
+    syncUI();
+    return;
+  }
+
   // Any other key takes the hand back before it does anything else.
   if (auto.on) stopAuto('Auto-explore stopped.');
 
@@ -289,6 +303,14 @@ window.addEventListener('keydown', (ev) => {
   if (ev.code === 'Space' || ev.key === '.') {
     ev.preventDefault();
     playerHold();
+    return;
+  }
+
+  // F, not E: E is north-east in the eight-way movement layout.
+  if (ev.key === 'f' || ev.key === 'F') {
+    ev.preventDefault();
+    if (world.openAdjacent()) afterPlayerAction();
+    else syncUI();
     return;
   }
 
@@ -361,7 +383,7 @@ const HELP = [
   'spawn [n] · kill · heal · god · reveal',
   'tp <x> <y> · energy <n> · speed <pct>',
   'tag <self|nearest> add|remove <tag>',
-  'reset [seed] · explore · stop',
+  'reset [seed] · explore · stop · open',
   'style classic|maze|cavern|hub|lattice',
 ];
 
@@ -405,6 +427,9 @@ function runCommand(raw: string): void {
       break;
     case 'stop':
       stopAuto('Auto-explore stopped.');
+      break;
+    case 'open':
+      if (world.openAdjacent()) afterPlayerAction();
       break;
     case 'style': {
       const name = (a[0] ?? '').toLowerCase() as DungeonStyle;

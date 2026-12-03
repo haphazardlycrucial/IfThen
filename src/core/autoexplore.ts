@@ -94,10 +94,12 @@ export function planExploreAs(world: World, policy: ExplorePolicy = 'nearest'): 
   const start = world.player;
   const n = g.w * g.h;
 
-  // Ground near a last-seen enemy: routed around when a safe way exists.
+  // Ground near an enemy you know about: routed around when a safe way exists. Only one you can
+  // see, or one you have seen before, counts — the planner is not allowed to peek into the dark.
   const danger = new Uint8Array(n);
   for (const h of world.hostiles()) {
-    const spot = h.perception === 'tracking' && h.lastKnown ? h.lastKnown : { x: h.x, y: h.y };
+    const spot = g.isVisible(h.x, h.y) ? { x: h.x, y: h.y } : (h.seenAt ?? null);
+    if (!spot) continue;
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         const x = spot.x + dx;
@@ -115,8 +117,9 @@ export function planExploreAs(world: World, policy: ExplorePolicy = 'nearest'): 
     if (g.inBounds(e.x, e.y)) occupied[g.idx(e.x, e.y)] = 1;
   }
 
+  // A barred door cannot be worked from this side, so to a route-finder it is a wall.
   const passable = (x: number, y: number): boolean =>
-    !g.isWall(x, y) && g.isExplored(x, y) && occupied[g.idx(x, y)] === 0;
+    !g.isWall(x, y) && g.isExplored(x, y) && occupied[g.idx(x, y)] === 0 && !g.isBarredDoor(x, y);
 
   const search = (avoidDanger: boolean): ExplorePlan | null => {
     const prev = new Int32Array(n).fill(-1);

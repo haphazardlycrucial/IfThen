@@ -12,6 +12,11 @@ const MAX_TILE = 48;
 /** Fixed zoom; the camera follows the player instead of squeezing the whole dungeon in. */
 const ZOOM = 48;
 
+/** Minimap box, bottom-right of the stage. One source pixel per dungeon tile. */
+const MAP_PAD = 14;
+const MAP_MAX_W = 228;
+const MAP_MAX_H = 172;
+
 /** Materials at full light. Light only multiplies these down. */
 const FLOOR = '#a89b89';
 const WALL = '#6f6659';
@@ -52,6 +57,13 @@ export class Renderer {
 
   private shadeCanvas = document.createElement('canvas');
   private warmCanvas = document.createElement('canvas');
+
+  /** One pixel per tile, upscaled. Rebuilt only when the world changes. */
+  private mapCanvas = document.createElement('canvas');
+  private mapCtx: CanvasRenderingContext2D | null = null;
+  private mapKey = '';
+  /** `m` hides it; nothing on it is knowledge you were not given. */
+  showMap = true;
 
   constructor(private canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext('2d');
@@ -114,6 +126,7 @@ export class Renderer {
     ctx.clip();
 
     this.drawSurface(world);
+    this.drawDoors(world);
     this.drawLight(world);
     this.drawLastKnown(world);
     this.drawHover(world, view);
@@ -125,6 +138,13 @@ export class Renderer {
     ctx.strokeStyle = '#16222e';
     ctx.lineWidth = 1;
     ctx.strokeRect(ox + 0.5, oy + 0.5, gw - 1, gh - 1);
+
+    this.drawMinimap(world, w, h);
+  }
+
+  toggleMap(): boolean {
+    this.showMap = !this.showMap;
+    return this.showMap;
   }
 
   // ------------------------------------------------------------------ light
@@ -145,7 +165,7 @@ export class Renderer {
         const x = Math.floor(ox + dx * t);
         const y = Math.floor(oy + dy * t);
         if (x === sx && y === sy) continue;
-        if (g.isWall(x, y)) {
+        if (g.blocksSight(x, y)) {
           blocked = true;
           break;
         }
@@ -247,6 +267,19 @@ export class Renderer {
 
   // ------------------------------------------------------------------ surface
 
+  /** The tiles the camera can actually show; the grid is far bigger than the stage. */
+  private visibleBounds(g: Grid): { x0: number; x1: number; y0: number; y1: number } {
+    const ts = this.ts;
+    const vw = this.canvas.clientWidth;
+    const vh = this.canvas.clientHeight;
+    return {
+      x0: Math.max(0, Math.floor(-this.ox / ts) - 1),
+      x1: Math.min(g.w - 1, Math.ceil((vw - this.ox) / ts) + 1),
+      y0: Math.max(0, Math.floor(-this.oy / ts) - 1),
+      y1: Math.min(g.h - 1, Math.ceil((vh - this.oy) / ts) + 1),
+    };
+  }
+
   /**
    * The floor is one solid fill for the whole room. Fog and light are not painted here
    * at all — the blurred field in drawLight decides what is visible, so no edge in this
@@ -259,13 +292,7 @@ export class Renderer {
     ctx.fillStyle = FLOOR;
     ctx.fillRect(0, 0, g.w * ts, g.h * ts);
 
-    // Only walk the tiles the camera can actually show; the grid is big now.
-    const vw = this.canvas.clientWidth;
-    const vh = this.canvas.clientHeight;
-    const x0 = Math.max(0, Math.floor(-this.ox / ts) - 1);
-    const x1 = Math.min(g.w - 1, Math.ceil((vw - this.ox) / ts) + 1);
-    const y0 = Math.max(0, Math.floor(-this.oy / ts) - 1);
-    const y1 = Math.min(g.h - 1, Math.ceil((vh - this.oy) / ts) + 1);
+    const { x0, x1, y0, y1 } = this.visibleBounds(g);
 
     ctx.beginPath();
     for (let y = y0; y <= y1; y++) {
@@ -291,6 +318,84 @@ export class Renderer {
           ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
           ctx.fillRect(x * ts, y * ts + ts - baseH, ts, baseH);
         }
+      }
+    }
+  }
+
+  /**
+   * Doors sit on the surface, before the light multiply, so a lit doorway is lit like the floor
+   * around it. A leaf lies across its passage: east-west passage, north-south bar.
+   */
+  private drawDoors(world: World): void {
+    const { ctx, ts } = this;
+    const g = world.grid;
+    const { x0, x1, y0, y1 } = this.visibleBounds(g);
+
+    const thick = Math.max(4, Math.round(ts * 0.28));
+    const jamb = Math.max(3, Math.round(ts * 0.16));
+
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const axis = g.doorAt(x, y);
+        if (!axis) continue;
+
+        const px = x * ts;
+        const py = y * ts;
+        const bar = axis === 'ew';
+        const lx = bar ? px + (ts - thick) / 2 : px;
+        const ly = bar ? py : py + (ts - thick) / 2;
+        const lw = bar ? thick : ts;
+        const lh = bar ? ts : thick;
+
+        if (g.isOpenDoor(x, y)) {
+          // Open: only the outward jambs remain. A leaf that has swung back beside another open
+          // leaf leaves no post between them — a pair should read as one clear mouth, not two.
+          ctx.fillStyle = 'rgba(26, 20, 13, 0.92)';
+          if (bar) {
+            const up = g.isOpenDoor(x, y - 1) && g.doorAt(x, y - 1) === 'ew';
+            const down = g.isOpenDoor(x, y + 1) && g.doorAt(x, y + 1) === 'ew';
+            if (!up) ctx.fillRect(lx, py, thick, jamb);
+            if (!down) ctx.fillRect(lx, py + ts - jamb, thick, jamb);
+          } else {
+            const left = g.isOpenDoor(x - 1, y) && g.doorAt(x - 1, y) === 'ns';
+            const right = g.isOpenDoor(x + 1, y) && g.doorAt(x + 1, y) === 'ns';
+            if (!left) ctx.fillRect(px, ly, jamb, thick);
+            if (!right) ctx.fillRect(px + ts - jamb, ly, jamb, thick);
+          }
+          continue;
+        }
+
+        ctx.fillStyle = '#59422c';
+        ctx.fillRect(lx, ly, lw, lh);
+        ctx.fillStyle = '#7d5f3f';
+        if (bar) ctx.fillRect(lx + thick * 0.34, ly + ts * 0.06, thick * 0.32, ts * 0.88);
+        else ctx.fillRect(lx + ts * 0.06, ly + thick * 0.34, ts * 0.88, thick * 0.32);
+        ctx.strokeStyle = 'rgba(12, 9, 6, 0.85)';
+        ctx.lineWidth = Math.max(1, ts * 0.03);
+        ctx.strokeRect(lx + 0.5, ly + 0.5, lw - 1, lh - 1);
+
+        // A bar reads as a steel stud in the middle of the leaf, like a bracket you lift.
+        if (g.isBarredDoor(x, y)) {
+          const mx = lx + lw / 2;
+          const my = ly + lh / 2;
+          ctx.fillStyle = '#a9b6c4';
+          ctx.beginPath();
+          ctx.arc(mx, my, Math.max(2, ts * 0.09), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#2b333c';
+          ctx.beginPath();
+          ctx.arc(mx, my, Math.max(1, ts * 0.038), 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // The brass stud is a hinge: it sits at the outer end of the leaf, never between two
+        // leaves that meet in the middle of a pair.
+        const alongY = bar ? (g.isDoor(x, y + 1) && !g.isDoor(x, y - 1) ? 0.24 : 0.76) : 0.5;
+        const alongX = bar ? 0.5 : g.isDoor(x - 1, y) && !g.isDoor(x + 1, y) ? 0.76 : 0.24;
+        ctx.fillStyle = '#d8b271';
+        ctx.beginPath();
+        ctx.arc(lx + lw * alongX, ly + lh * alongY, Math.max(1.2, ts * 0.05), 0, Math.PI * 2);
+        ctx.fill();
       }
     }
   }
@@ -347,9 +452,10 @@ export class Renderer {
   private drawLastKnown(world: World): void {
     const { ctx, ts } = this;
     for (const e of world.hostiles()) {
-      if (e.perception !== 'tracking' || !e.lastKnown) continue;
-      const cx = (e.lastKnown.x + 0.5) * ts;
-      const cy = (e.lastKnown.y + 0.5) * ts;
+      // Where you lost sight of it — not where it lost sight of you.
+      if (!e.seenAt || world.grid.isVisible(e.x, e.y)) continue;
+      const cx = (e.seenAt.x + 0.5) * ts;
+      const cy = (e.seenAt.y + 0.5) * ts;
       ctx.strokeStyle = 'rgba(242, 176, 60, 0.65)';
       ctx.lineWidth = 2;
       const s = ts * 0.18;
@@ -424,6 +530,138 @@ export class Renderer {
     }
   }
 
+  // ------------------------------------------------------------------ minimap
+
+  /**
+   * What you know, nothing more: explored floor and wall, your own position, enemies your
+   * light currently reaches, and a hollow mark where you last saw one you have lost. That
+   * last part is the point — a live map of the whole dungeon would hand you sight you have
+   * not earned, which is the one advantage this dungeon is about withholding.
+   */
+  private drawMinimap(world: World, cw: number, ch: number): void {
+    if (!this.showMap) return;
+
+    const { ctx } = this;
+    const g = world.grid;
+
+    const scale = Math.min(MAP_MAX_W / g.w, MAP_MAX_H / g.h);
+    const mw = Math.max(1, Math.round(g.w * scale));
+    const mh = Math.max(1, Math.round(g.h * scale));
+    if (mw < 48 || mh < 32) return;
+
+    const key = `${world.seed}:${world.style}:${world.version}:${world.debug.reveal ? 1 : 0}`;
+    if (key !== this.mapKey) {
+      this.renderMapBase(world);
+      this.mapKey = key;
+    }
+
+    const x0 = Math.round(cw - MAP_PAD - mw);
+    const y0 = Math.round(ch - MAP_PAD - mh);
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(6, 10, 14, 0.88)';
+    ctx.strokeStyle = '#1e2b38';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(x0 - 5.5, y0 - 5.5, mw + 11, mh + 11, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(this.mapCanvas, x0, y0, mw, mh);
+    ctx.imageSmoothingEnabled = true;
+
+    const cw1 = mw / g.w;
+    const ch1 = mh / g.h;
+    const at = (tx: number, ty: number): [number, number] => [x0 + (tx + 0.5) * cw1, y0 + (ty + 0.5) * ch1];
+
+    // A brazier you can see is a landmark you already have on screen.
+    for (const e of world.entities) {
+      if (e.kind !== 'prop' || !e.alive || !e.tags.has('bright')) continue;
+      if (!g.isVisible(e.x, e.y) && !world.debug.reveal) continue;
+      const [px, py] = at(e.x, e.y);
+      ctx.fillStyle = 'rgba(242, 176, 60, 0.85)';
+      ctx.beginPath();
+      ctx.arc(px, py, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (const e of world.hostiles()) {
+      if (g.isVisible(e.x, e.y) || (world.debug.reveal && g.isExplored(e.x, e.y))) {
+        const [px, py] = at(e.x, e.y);
+        ctx.fillStyle = 'rgba(255, 107, 93, 0.22)';
+        ctx.beginPath();
+        ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff6b5d';
+        ctx.beginPath();
+        ctx.arc(px, py, 2.1, 0, Math.PI * 2);
+        ctx.fill();
+        continue;
+      }
+      // Lost it? Leave the place, not the creature.
+      if (e.seenAt && g.isExplored(e.seenAt.x, e.seenAt.y)) {
+        const [px, py] = at(e.seenAt.x, e.seenAt.y);
+        ctx.strokeStyle = 'rgba(242, 176, 60, 0.7)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // You, drawn over a dark halo so the pip reads against lit floor as well as memory.
+    const [px, py] = at(world.player.x, world.player.y);
+    const v = DIR_VECTORS[world.player.facing];
+    ctx.fillStyle = 'rgba(3, 8, 12, 0.72)';
+    ctx.beginPath();
+    ctx.arc(px, py, 4.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#6ee7b7';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.lineTo(px + v.dx * 5.6, py + v.dy * 5.6);
+    ctx.stroke();
+    ctx.fillStyle = '#eafff7';
+    ctx.beginPath();
+    ctx.arc(px, py, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  private renderMapBase(world: World): void {
+    const g = world.grid;
+    if (this.mapCanvas.width !== g.w || this.mapCanvas.height !== g.h) {
+      this.mapCanvas.width = g.w;
+      this.mapCanvas.height = g.h;
+      this.mapCtx = this.mapCanvas.getContext('2d');
+    }
+    if (!this.mapCtx) this.mapCtx = this.mapCanvas.getContext('2d');
+    const mctx = this.mapCtx;
+    if (!mctx) return;
+
+    const img = mctx.createImageData(g.w, g.h);
+    for (let y = 0; y < g.h; y++) {
+      for (let x = 0; x < g.w; x++) {
+        const seen = g.isExplored(x, y) || world.debug.reveal;
+        if (!seen) continue;
+        const lit = g.isVisible(x, y) || world.debug.reveal;
+        const o = g.idx(x, y) * 4;
+        const door = g.doorAt(x, y) !== null;
+        const locked = g.isBarredDoor(x, y);
+        const wall = g.isWall(x, y);
+        // A door reads as a doorway on the map too: warmer than floor, distinct from wall.
+        img.data[o] = locked ? (lit ? 168 : 90) : door ? (lit ? 206 : 106) : wall ? (lit ? 82 : 44) : lit ? 198 : 104;
+        img.data[o + 1] = locked ? (lit ? 186 : 98) : door ? (lit ? 158 : 78) : wall ? (lit ? 94 : 54) : lit ? 182 : 95;
+        img.data[o + 2] = locked ? (lit ? 208 : 112) : door ? (lit ? 96 : 46) : wall ? (lit ? 110 : 66) : lit ? 156 : 82;
+        img.data[o + 3] = 255;
+      }
+    }
+    mctx.putImageData(img, 0, 0);
+  }
+
   private badge(cx: number, cy: number, text: string, color: string): void {
     const { ctx, ts } = this;
     const size = Math.max(10, Math.round(ts * 0.32));
@@ -450,7 +688,7 @@ export class Renderer {
     const sorted = [...world.entities].sort((a, b) => a.y - b.y || a.x - b.x);
 
     for (const e of sorted) {
-      if (!e.alive && e.kind === 'actor') continue;
+      if (!e.alive) continue;
       const visible = world.grid.isVisible(e.x, e.y) || (world.debug.reveal && world.grid.isExplored(e.x, e.y));
       if (!visible) continue;
 

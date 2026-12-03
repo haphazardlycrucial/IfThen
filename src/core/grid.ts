@@ -1,10 +1,27 @@
 export const FLOOR = 0;
 export const WALL = 1;
 
+/**
+ * A door is not a wall: it sits in a gap and can be opened. It is stored beside the tiles
+ * rather than in them because a closed door is opaque and solid while still being floor you
+ * intend to walk through, and the explorers have to treat it as passable but unseen-past.
+ * 'ns' = the passage runs north-south, so the leaf lies across it.
+ */
+export type DoorAxis = 'ns' | 'ew';
+const NO_DOOR = 0;
+const DOOR_NS = 1;
+const DOOR_EW = 2;
+
 export class Grid {
   readonly w: number;
   readonly h: number;
   private tiles: Uint8Array;
+  private doorAxis: Uint8Array;
+  /** 0 = closed, 1 = open, 2 = locked. */
+  private doorState: Uint8Array;
+  /** Unit vector from a barred door toward the side it can be worked from. */
+  private doorInsideX: Int8Array;
+  private doorInsideY: Int8Array;
   visible: Uint8Array;
   explored: Uint8Array;
 
@@ -12,6 +29,10 @@ export class Grid {
     this.w = w;
     this.h = h;
     this.tiles = new Uint8Array(w * h);
+    this.doorAxis = new Uint8Array(w * h);
+    this.doorState = new Uint8Array(w * h);
+    this.doorInsideX = new Int8Array(w * h);
+    this.doorInsideY = new Int8Array(w * h);
     this.visible = new Uint8Array(w * h);
     this.explored = new Uint8Array(w * h);
   }
@@ -38,6 +59,78 @@ export class Grid {
     this.tiles.fill(wall ? WALL : FLOOR);
   }
 
+  // ------------------------------------------------------------------ doors
+
+  setDoor(x: number, y: number, axis: DoorAxis): void {
+    if (!this.inBounds(x, y)) return;
+    const i = this.idx(x, y);
+    this.doorAxis[i] = axis === 'ns' ? DOOR_NS : DOOR_EW;
+    this.doorState[i] = 0;
+    this.doorInsideX[i] = 0;
+    this.doorInsideY[i] = 0;
+  }
+
+  /**
+   * Barred on the far side: it only opens for someone already standing on that side. No key,
+   * no item — the obstacle is the bar itself, which is a reason to find the other way in.
+   */
+  barDoor(x: number, y: number, insideX: number, insideY: number): void {
+    if (!this.isDoor(x, y)) return;
+    const i = this.idx(x, y);
+    this.doorState[i] = 2;
+    this.doorInsideX[i] = insideX;
+    this.doorInsideY[i] = insideY;
+  }
+
+  unbarDoor(x: number, y: number): void {
+    if (!this.isBarredDoor(x, y)) return;
+    this.doorState[this.idx(x, y)] = 0;
+  }
+
+  /** The tile you have to be standing on to lift the bar. */
+  barredInside(x: number, y: number): { x: number; y: number } | null {
+    if (!this.isBarredDoor(x, y)) return null;
+    const i = this.idx(x, y);
+    return { x: x + this.doorInsideX[i], y: y + this.doorInsideY[i] };
+  }
+
+  doorAt(x: number, y: number): DoorAxis | null {
+    if (!this.inBounds(x, y)) return null;
+    const v = this.doorAxis[this.idx(x, y)];
+    return v === NO_DOOR ? null : v === DOOR_NS ? 'ns' : 'ew';
+  }
+
+  isDoor(x: number, y: number): boolean {
+    return this.doorAt(x, y) !== null;
+  }
+
+  isClosedDoor(x: number, y: number): boolean {
+    return this.isDoor(x, y) && this.doorState[this.idx(x, y)] === 0;
+  }
+
+  isBarredDoor(x: number, y: number): boolean {
+    return this.isDoor(x, y) && this.doorState[this.idx(x, y)] === 2;
+  }
+
+  isOpenDoor(x: number, y: number): boolean {
+    return this.isDoor(x, y) && this.doorState[this.idx(x, y)] === 1;
+  }
+
+  /** Swings the leaf. Whether you are allowed to is the world's call, not the grid's. */
+  openDoorAt(x: number, y: number): boolean {
+    if (!this.isDoor(x, y) || this.isOpenDoor(x, y)) return false;
+    const i = this.idx(x, y);
+    this.doorState[i] = 1;
+    this.doorInsideX[i] = 0;
+    this.doorInsideY[i] = 0;
+    return true;
+  }
+
+  /** Solid to the eye and to the foot. An open door is just floor with a frame. */
+  blocksSight(x: number, y: number): boolean {
+    return this.isWall(x, y) || (this.isDoor(x, y) && !this.isOpenDoor(x, y));
+  }
+
   isVisible(x: number, y: number): boolean {
     return this.inBounds(x, y) && this.visible[this.idx(x, y)] === 1;
   }
@@ -46,7 +139,7 @@ export class Grid {
     return this.inBounds(x, y) && this.explored[this.idx(x, y)] === 1;
   }
 
-  /** Bresenham sight line. Walls block; the endpoints do not. */
+  /** Bresenham sight line. Walls and closed doors block; the endpoints do not. */
   lineOfSight(x0: number, y0: number, x1: number, y1: number): boolean {
     let x = x0;
     let y = y0;
@@ -60,7 +153,7 @@ export class Grid {
     while (guard++ < 512) {
       if (x === x1 && y === y1) return true;
       const isOrigin = x === x0 && y === y0;
-      if (!isOrigin && this.isWall(x, y)) return false;
+      if (!isOrigin && this.blocksSight(x, y)) return false;
       const e2 = 2 * err;
       if (e2 > -dy) {
         err -= dy;

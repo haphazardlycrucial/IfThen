@@ -132,29 +132,40 @@ function syncUI(): void {
 
   el.preview.innerHTML = renderPreview();
 
-  const upcoming = world.scheduler.forecast(6);
+  // One row per body, in the order they will act. A fast creature takes several beats before you
+  // take one, and listing it once per beat buried the one thing this panel is for: who is next.
+  const queue: Entity[] = [];
+  const queued = new Set<number>();
+  for (const f of world.scheduler.forecast(12)) {
+    if (queued.has(f.e.id)) continue;
+    queued.add(f.e.id);
+    queue.push(f.e);
+  }
   el.timeline.innerHTML =
-    '<h4>What happens next</h4>' +
+    '<h4>Who goes next</h4>' +
     '<ol class="order">' +
-    upcoming
-      .map(({ e, at }, i) => {
+    queue
+      .slice(0, 5)
+      .map((e, i) => {
         const you = e.faction === 'player';
-        // The question a player actually has is "does this happen before I act again?", so that is
-        // what the column says. The raw clock distance is still on the row for the curious.
-        const nextYou = upcoming.findIndex((f, j) => j > i && f.e.faction === 'player');
-        const when = you ? (i === 0 ? 'now' : 'again') : nextYou === -1 ? 'after you act' : 'before you act';
-        const why = you ? '' : enemyNote(e);
+        const doing = you ? (i === 0 ? 'your move' : 'your next turn') : nextMove(e, world.player);
+        // Distance does double duty: it says whether the thing can touch you this beat, and it
+        // tells two goblins apart when one row would otherwise read exactly like the other.
+        const gap = Math.max(Math.abs(e.x - world.player.x), Math.abs(e.y - world.player.y));
+        const state = `<span class="state">${e.hp} of ${e.maxHp} vitality · ${
+          gap <= 1 ? 'beside you' : `${gap} tiles away`
+        }</span>`;
         return (
-          `<li class="${you ? 'you' : 'them'}" title="${at} clock ticks from now">` +
-          `<span class="who">${you ? 'you' : e.name}</span>` +
-          `<span class="when">${when}</span>` +
-          `<span class="why">${why}</span>` +
+          `<li class="${you ? 'you' : 'them'}${i === 0 ? ' next' : ''}">` +
+          `<span class="mark">${i === 0 ? 'next' : i + 1}</span>` +
+          `<span class="who">${you ? 'you' : `the ${e.name}`}</span>` +
+          `<span class="doing">${doing}</span>` +
+          (you ? '' : state) +
           `</li>`
         );
       })
       .join('') +
-    '</ol>' +
-    '<div class="note">top to bottom, in order · "before you act" is before your next turn</div>';
+    '</ol>';
 
   const lines = world.log.slice(-settings.logLines);
   // The window can slide as well as grow, so the stamp is both ends of it.
@@ -359,6 +370,30 @@ function selectionAt(): Picked | null {
   };
 }
 
+/**
+ * The one thing it is most likely to do with its next turn, in the order its own AI decides:
+ * a swing it has already promised, then the chase, then the trail, then the aimless step.
+ */
+function nextMove(e: Entity, you: Entity): string {
+  const w = e.windup;
+  if (w) {
+    if (w.kind === 'swap') return 'trading tiles with you';
+    const onYou = w.x === you.x && w.y === you.y;
+    const killed = onYou && w.damage >= you.hp;
+    return `landing ${w.damage} on ${onYou ? 'your tile' : 'where you were'}${
+      killed ? ', <span class="kill">which kills you</span>' : ''
+    }`;
+  }
+  const gap = Math.max(Math.abs(e.x - you.x), Math.abs(e.y - you.y));
+  if (e.perception === 'engaged') {
+    if (gap > 1) return 'closing on you';
+    return `hitting you for ${e.damage}${e.damage >= you.hp ? ', <span class="kill">which kills you</span>' : ''}`;
+  }
+  if (e.perception === 'tracking') return 'following where you went';
+  if (e.perception === 'suspicious') return 'looking for you';
+  return 'wandering';
+}
+
 /** What a creature is doing, in words rather than a state name. */
 function seenLine(t: Entity): string {
   const who = `The ${t.name}`;
@@ -372,15 +407,6 @@ function seenLine(t: Entity): string {
     default:
       return `${who} is watching you.`;
   }
-}
-
-/** The same thing, one line shorter, for the turn list. */
-function enemyNote(e: Entity): string {
-  if (e.windup) return e.windup.kind === 'swap' ? 'committed to a trade' : `committed: ${e.windup.damage}`;
-  if (e.perception === 'engaged') return 'coming at you';
-  if (e.perception === 'tracking') return 'on your trail';
-  if (e.perception === 'suspicious') return 'uneasy';
-  return 'has not seen you';
 }
 
 function escapeHtml(s: string): string {

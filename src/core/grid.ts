@@ -138,6 +138,16 @@ export class Grid {
     return true;
   }
 
+  /** Takes a door out of a doorway: the tile is plain floor again, no frame, no leaf. */
+  clearDoor(x: number, y: number): void {
+    if (!this.isDoor(x, y)) return;
+    const i = this.idx(x, y);
+    this.doorAxis[i] = NO_DOOR;
+    this.doorState[i] = 0;
+    this.doorInsideX[i] = 0;
+    this.doorInsideY[i] = 0;
+  }
+
   /** Swings the leaf shut. A shut door is solid and opaque again from that moment. */
   closeDoorAt(x: number, y: number): boolean {
     if (!this.isOpenDoor(x, y)) return false;

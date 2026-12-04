@@ -102,25 +102,31 @@ function refill(w: World): void {
   w.player.readyAt = 100;
 }
 
-const walk = new World(31, 'classic');
-let walkDoor: { x: number; y: number; dx: number; dy: number } | null = null;
-for (let y = 1; y < walk.grid.h - 1 && !walkDoor; y++) {
-  for (let x = 1; x < walk.grid.w - 1 && !walkDoor; x++) {
-    if (!walk.grid.isClosedDoor(x, y)) continue;
-    const [dx, dy] = walk.grid.doorAt(x, y) === 'ew' ? [1, 0] : [0, 1];
-    const a = { x: x - dx, y: y - dy };
-    const b = { x: x + dx, y: y + dy };
-    if (walk.grid.isWall(a.x, a.y) || walk.grid.isWall(b.x, b.y)) continue;
-    // One leaf only: a pair would make "the door I am standing in" ambiguous for the test.
-    if ([[1, 0], [-1, 0], [0, 1], [0, -1]].some(([ex, ey]) => walk.grid.isDoor(x + ex, y + ey))) continue;
-    walkDoor = { x, y, dx, dy };
+// Doors are rarer now that they have to be the only way through, so hunt for one to test with.
+const foundWalk = ((): { w: World; door: { x: number; y: number; dx: number; dy: number } } | null => {
+  for (let seed = 31; seed < 200; seed++) {
+    const w = new World(seed, 'classic');
+    for (let y = 1; y < w.grid.h - 1; y++) {
+      for (let x = 1; x < w.grid.w - 1; x++) {
+        if (!w.grid.isClosedDoor(x, y)) continue;
+        const [dx, dy] = w.grid.doorAt(x, y) === 'ew' ? [1, 0] : [0, 1];
+        const a = { x: x - dx, y: y - dy };
+        const b = { x: x + dx, y: y + dy };
+        if (w.grid.isWall(a.x, a.y) || w.grid.isWall(b.x, b.y)) continue;
+        // One leaf only: a pair would make "the door I am standing in" ambiguous for the test.
+        if ([[1, 0], [-1, 0], [0, 1], [0, -1]].some(([ex, ey]) => w.grid.isDoor(x + ex, y + ey))) continue;
+        return { w, door: { x, y, dx, dy } };
+      }
+    }
   }
-}
+  return null;
+})();
 
-if (!walkDoor) {
+if (!foundWalk) {
   check('a door with floor on both sides exists', false);
 } else {
-  const { x, y, dx, dy } = walkDoor;
+  const walk = foundWalk.w;
+  const { x, y, dx, dy } = foundWalk.door;
   const g = walk.grid;
   const near = { x: x - dx, y: y - dy };
   const far = { x: x + dx, y: y + dy };
@@ -169,18 +175,61 @@ if (!walkDoor) {
   check('standing in the closed frame: you can still step out the far side', steppedOut);
 }
 
-function audit(style: DungeonStyle): { doors: number; singles: number; pairs: number; barred: number; bad: number; notes: string[]; coverage: number } {
+const CARDINALS: Array<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+/** Reachable floor from the player, with some tiles treated as walls. */
+function flood(w: World, blocked: (x: number, y: number) => boolean): Uint8Array {
+  const g = w.grid;
+  const seen = new Uint8Array(g.w * g.h);
+  const start = g.idx(w.player.x, w.player.y);
+  seen[start] = 1;
+  const stack = [start];
+  while (stack.length > 0) {
+    const i = stack.pop() as number;
+    const ix = i % g.w;
+    const iy = (i / g.w) | 0;
+    for (const [dx, dy] of CARDINALS) {
+      const nx = ix + dx;
+      const ny = iy + dy;
+      if (!g.inBounds(nx, ny) || g.isWall(nx, ny) || blocked(nx, ny)) continue;
+      const j = g.idx(nx, ny);
+      if (seen[j]) continue;
+      seen[j] = 1;
+      stack.push(j);
+    }
+  }
+  return seen;
+}
+
+interface Audit {
+  doors: number;
+  singles: number;
+  pairs: number;
+  barred: number;
+  bad: number;
+  /** Doors with a face you cannot walk up to from spawn. */
+  walkUp: number;
+  /** Unbarred doors whose room you can enter without passing the leaf. */
+  bypass: number;
+  notes: string[];
+  coverage: number;
+}
+
+function audit(style: DungeonStyle): Audit {
   let doors = 0;
   let singles = 0;
   let pairs = 0;
   let barred = 0;
   let bad = 0;
+  let walkUp = 0;
+  let bypass = 0;
   const notes: string[] = [];
   let coverage = 0;
 
   for (const seed of SEEDS) {
     const w = new World(seed, style);
     const g = w.grid;
+    const reach = flood(w, () => false);
 
     const seen = new Uint8Array(g.w * g.h);
     for (let y = 0; y < g.h; y++) {
@@ -203,6 +252,38 @@ function audit(style: DungeonStyle): { doors: number; singles: number; pairs: nu
         else {
           bad++;
           notes.push(`${seed}: run of ${run.length} at ${run[0].x},${run[0].y}`);
+        }
+
+        // Both faces have to be walkable from spawn, or the leaf is a fixture you cannot use.
+        const inside = g.doorInside(run[0].x, run[0].y);
+        if (!inside) {
+          bad++;
+          notes.push(`${seed}: door at ${run[0].x},${run[0].y} has no room side`);
+          continue;
+        }
+        let faces = 0;
+        for (const t of run) {
+          for (const sign of [1, -1]) {
+            const nx = t.x + inside.x * sign;
+            const ny = t.y + inside.y * sign;
+            if (g.isWall(nx, ny) || g.isDoor(nx, ny) || reach[g.idx(nx, ny)] !== 1) continue;
+            faces++;
+          }
+        }
+        if (faces < 2) {
+          walkUp++;
+          notes.push(`${seed}: cannot walk up to both faces of the door at ${run[0].x},${run[0].y}`);
+        }
+
+        // A door is supposed to be the way in. Barred leaves are the deliberate exception, so
+        // they are counted apart: their room is reachable the long way round by design.
+        const leaves = new Set(run.map((t) => g.idx(t.x, t.y)));
+        const around = flood(w, (bx, by) => leaves.has(g.idx(bx, by)) || g.isBarredDoor(bx, by));
+        const roomTile = { x: run[0].x + inside.x, y: run[0].y + inside.y };
+        if (around[g.idx(roomTile.x, roomTile.y)] === 1) {
+          if (g.isBarredDoor(run[0].x, run[0].y)) continue;
+          bypass++;
+          notes.push(`${seed}: door at ${run[0].x},${run[0].y} can be walked around into ${roomTile.x},${roomTile.y}`);
         }
       }
     }
@@ -255,7 +336,7 @@ function audit(style: DungeonStyle): { doors: number; singles: number; pairs: nu
     if (pct < 100) notes.push(`${seed}: only ${pct}% explored`);
   }
 
-  return { doors, singles, pairs, barred, bad, notes, coverage: Math.round(coverage / SEEDS.length) };
+  return { doors, singles, pairs, barred, bad, walkUp, bypass, notes, coverage: Math.round(coverage / SEEDS.length) };
 }
 
 console.log('');
@@ -263,7 +344,10 @@ for (const style of DUNGEON_STYLES) {
   const a = audit(style);
   console.log(
     `${style.padEnd(8)} ${String((a.doors / SEEDS.length).toFixed(1)).padStart(5)} doors/level · singles ${String(a.singles).padStart(3)} · ` +
-      `pairs ${String(a.pairs).padStart(2)} · barred ${String(a.barred).padStart(2)} · breaks ${a.bad} · coverage ${a.coverage}%`,
+      `pairs ${String(a.pairs).padStart(2)} · barred ${String(a.barred).padStart(2)} · breaks ${a.bad} · ` +
+      `out-of-reach ${a.walkUp} · walked-around ${a.bypass} · coverage ${a.coverage}%`,
   );
   for (const n of a.notes.slice(0, 3)) console.log(`   ${n}`);
+  check(`${style}: every door has both faces in reach`, a.walkUp === 0);
+  check(`${style}: no open door can be walked around`, a.bypass === 0);
 }

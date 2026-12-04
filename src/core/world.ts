@@ -24,6 +24,24 @@ interface Room {
   h: number;
 }
 
+/** A gap between a room and the corridor serving it: the one place a door may stand. */
+interface Mouth {
+  x: number;
+  y: number;
+  /** Unit vector from the mouth toward the room it serves. */
+  ax: number;
+  ay: number;
+  room: number;
+}
+
+interface DoorSpec {
+  x: number;
+  y: number;
+  ax: number;
+  ay: number;
+  room: number;
+}
+
 /** Five deliberately different pathway problems. */
 export type DungeonStyle = 'classic' | 'maze' | 'cavern' | 'hub' | 'lattice';
 export const DUNGEON_STYLES: DungeonStyle[] = ['classic', 'maze', 'cavern', 'hub', 'lattice'];
@@ -65,6 +83,8 @@ export class World {
 
   private nextId = 1;
   private logSeq = 1;
+  /** Mouths walled up to make a door the only way into its room, per room. */
+  private sealedByRoom = new Map<number, Array<{ x: number; y: number }>>();
 
   constructor(seed: number, style: DungeonStyle = 'classic') {
     this.seed = seed;
@@ -101,7 +121,9 @@ export class World {
 
   private build(): void {
     const layout = this.generateLayout();
-    const doors = this.placeDoors(layout.rooms);
+    const placed = this.placeDoors(layout.rooms);
+    // Sealing has to happen before the player exists: it asks what is still reachable from spawn.
+    const doors = this.sealDoorways(placed.doors, placed.mouths, layout.spawn);
 
     this.player = this.spawn({
       name: 'delver',
@@ -371,6 +393,40 @@ export class World {
     return seen;
   }
 
+  /** True when walling a set of tiles stranded nothing that used to be reachable. */
+  private stillJoined(before: Uint8Array, sealed: Set<number>, spawn: { x: number; y: number }): boolean {
+    const after = this.reachableFrom(spawn.x, spawn.y);
+    for (let i = 0; i < before.length; i++) {
+      if (before[i] !== 1 || after[i] === 1 || sealed.has(i)) continue;
+      return false;
+    }
+    return true;
+  }
+
+  /** Floor reachable from a tile, with some tiles counted as walls. Used to test what a door holds. */
+  private reachableAvoiding(from: { x: number; y: number }, avoid: Set<number>): Uint8Array {
+    const g = this.grid;
+    const seen = new Uint8Array(g.w * g.h);
+    if (g.isWall(from.x, from.y)) return seen;
+    const stack = [g.idx(from.x, from.y)];
+    seen[stack[0]] = 1;
+    while (stack.length > 0) {
+      const i = stack.pop() as number;
+      const ix = i % g.w;
+      const iy = (i / g.w) | 0;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as Array<[number, number]>) {
+        const nx = ix + dx;
+        const ny = iy + dy;
+        if (!g.inBounds(nx, ny) || g.isWall(nx, ny) || g.isBarredDoor(nx, ny)) continue;
+        const j = g.idx(nx, ny);
+        if (avoid.has(j) || seen[j]) continue;
+        seen[j] = 1;
+        stack.push(j);
+      }
+    }
+    return seen;
+  }
+
   /** A leaf with no other door touching it: the only kind that can carry a bar. */
   private isLoneLeaf(x: number, y: number): boolean {
     const g = this.grid;
@@ -443,9 +499,9 @@ export class World {
    * Widths of one become single doors; widths of two are the natural double doors (wide spoke
    * corridors), and a single can widen into a pair by opening the rock beside it.
    */
-  private placeDoors(rooms: Room[]): Array<{ x: number; y: number; ax: number; ay: number }> {
-    const placedDoors: Array<{ x: number; y: number; ax: number; ay: number }> = [];
-    if (rooms.length === 0) return placedDoors;
+  private placeDoors(rooms: Room[]): { doors: DoorSpec[]; mouths: Map<number, Mouth> } {
+    const placedDoors: DoorSpec[] = [];
+    if (rooms.length === 0) return { doors: placedDoors, mouths: new Map() };
     const g = this.grid;
     const W = g.w;
     const H = g.h;
@@ -464,15 +520,6 @@ export class World {
     const open = (x: number, y: number): boolean => g.inBounds(x, y) && !g.isWall(x, y);
     const NEIGH4: Array<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-    interface Mouth {
-      x: number;
-      y: number;
-      /** Unit vector from the mouth toward the room it serves. */
-      ax: number;
-      ay: number;
-      room: number;
-    }
-
     const mouths = new Map<number, Mouth>();
     for (let y = 2; y < H - 2; y++) {
       for (let x = 2; x < W - 2; x++) {
@@ -488,7 +535,7 @@ export class World {
         }
       }
     }
-    if (mouths.size === 0) return placedDoors;
+    if (mouths.size === 0) return { doors: placedDoors, mouths };
 
     const doorCount = new Map<number, number>();
     /** One door per room at most: each room keeps one mouth plain, so a door is a moment. */
@@ -503,7 +550,7 @@ export class World {
     const put = (m: Mouth): void => {
       // The passage runs along (ax, ay); the leaf lies across it, on the room's side of it.
       g.setDoor(m.x, m.y, m.ay !== 0 ? 'ns' : 'ew', m.ax, m.ay);
-      placedDoors.push({ x: m.x, y: m.y, ax: m.ax, ay: m.ay });
+      placedDoors.push({ x: m.x, y: m.y, ax: m.ax, ay: m.ay, room: m.room });
       doorCount.set(m.room, (doorCount.get(m.room) ?? 0) + 1);
     };
 
@@ -588,7 +635,75 @@ export class World {
       }
     }
 
-    return placedDoors;
+    return { doors: placedDoors, mouths };
+  }
+
+  /**
+   * A door has to be the only way into the room it serves, or walking past it is always on the
+   * table and the door means nothing. A doorway is a mouth plus rock on both flanks, so the other
+   * mouths of that room are the other openings, and they get walled up.
+   *
+   * Only where the level can afford it. If a corridor runs through the room, sealing its second
+   * mouth would cut something else loose; the seal is undone and the door dropped instead, on the
+   * grounds that a door separating nothing is worse than no door. A door left with a dead side is
+   * dropped the same way, and its room gets its mouths back so nothing is walled up behind a leaf
+   * nobody can reach.
+   */
+  private sealDoorways(doors: DoorSpec[], mouths: Map<number, Mouth>, spawn: { x: number; y: number }): DoorSpec[] {
+    const g = this.grid;
+    const joined = (): Uint8Array => this.reachableFrom(spawn.x, spawn.y);
+    const before = joined();
+
+    const sealedByRoom = new Map<number, Array<{ x: number; y: number }>>();
+    for (const room of new Set(doors.map((d) => d.room))) {
+      const doorway = new Set(doors.filter((d) => d.room === room).map((d) => g.idx(d.x, d.y)));
+      const extras: Array<{ x: number; y: number }> = [];
+      for (const m of mouths.values()) {
+        if (m.room !== room || doorway.has(g.idx(m.x, m.y))) continue;
+        extras.push({ x: m.x, y: m.y });
+      }
+      if (extras.length === 0) continue;
+
+      for (const e of extras) g.setWall(e.x, e.y, true);
+      const sealed = new Set(extras.map((e) => g.idx(e.x, e.y)));
+      // Only keep a seal that stranded nothing. A corridor running through the room is a real
+      // route, and blocking it to make a door mean something would cost more than the door is worth.
+      if (this.stillJoined(before, sealed, spawn)) sealedByRoom.set(room, extras);
+      else for (const e of extras) g.setWall(e.x, e.y, false);
+    }
+
+    // The seal only works where the level could afford it, and a corridor that runs through a room
+    // cannot be sealed at all. So every doorway is also checked directly: wall the leaves, flood
+    // from spawn, and ask whether the room behind is still reachable. If it is, the door separates
+    // nothing and comes out — an open doorway with no leaf is honest, a door you can stroll past
+    // is a lie. Dropping one only puts floor back, so this settles in a pass or two.
+    let kept = doors.slice();
+    for (let pass = 0; pass < 4; pass++) {
+      const openReach = joined();
+      const doomed = new Set<number>();
+      for (const room of new Set(kept.map((d) => d.room))) {
+        const leaves = kept.filter((d) => d.room === room);
+        const inside = { x: leaves[0].x + leaves[0].ax, y: leaves[0].y + leaves[0].ay };
+        const outside = { x: leaves[0].x - leaves[0].ax, y: leaves[0].y - leaves[0].ay };
+        // A face nobody can stand at makes the leaf a fixture that can never open.
+        if (openReach[g.idx(inside.x, inside.y)] !== 1 || openReach[g.idx(outside.x, outside.y)] !== 1) {
+          doomed.add(room);
+          continue;
+        }
+        const avoid = new Set(leaves.map((d) => g.idx(d.x, d.y)));
+        if (this.reachableAvoiding(spawn, avoid)[g.idx(inside.x, inside.y)] === 1) doomed.add(room);
+      }
+      if (doomed.size === 0) break;
+      for (const room of doomed) {
+        for (const d of kept) if (d.room === room) g.clearDoor(d.x, d.y);
+        for (const m of sealedByRoom.get(room) ?? []) g.setWall(m.x, m.y, false);
+        sealedByRoom.delete(room);
+      }
+      kept = kept.filter((d) => !doomed.has(d.room));
+    }
+
+    this.sealedByRoom = sealedByRoom;
+    return kept;
   }
 
   /**
@@ -597,7 +712,7 @@ export class World {
    * the other way in, not an item that happens to be lying about. If the room behind has no other
    * entrance the bar comes back off, because a bar that seals the only way in is just a wall.
    */
-  private barDoors(spawn: { x: number; y: number }, doors: Array<{ x: number; y: number; ax: number; ay: number }>): void {
+  private barDoors(spawn: { x: number; y: number }, doors: DoorSpec[]): void {
     if (doors.length < 4 || !this.rng.chance(0.6)) return;
     const g = this.grid;
 
@@ -620,7 +735,18 @@ export class World {
       if (barred >= wanted) break;
       const inside = { x: d.x + d.ax, y: d.y + d.ay };
       g.barDoor(d.x, d.y, d.ax, d.ay);
-      const reach = this.reachableFrom(spawn.x, spawn.y, true);
+      let reach = this.reachableFrom(spawn.x, spawn.y, true);
+
+      // A bar needs a second way in or it is a wall, and every doored room now has exactly one
+      // way in. So this room gets a second by design: a bar is the one place a door is allowed
+      // not to be the only way through, because the shortcut is earned from the inside.
+      const spare = this.sealedByRoom.get(d.room) ?? [];
+      while (reach[g.idx(inside.x, inside.y)] !== 1 && spare.length > 0) {
+        const m = spare.shift() as { x: number; y: number };
+        g.setWall(m.x, m.y, false);
+        reach = this.reachableFrom(spawn.x, spawn.y, true);
+      }
+
       if (reach[g.idx(inside.x, inside.y)] === 1) barred++;
       else g.unbarDoor(d.x, d.y);
     }

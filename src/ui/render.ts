@@ -350,6 +350,10 @@ export class Renderer {
         const px = x * ts;
         const py = y * ts;
         const bar = axis === 'ew';
+        // A doorway is a threshold, not floor. Without a sill the bare stretch between you and a
+        // leaf reads as another empty tile, which is how a door looks a tile further off than it is.
+        ctx.fillStyle = 'rgba(26, 20, 13, 0.55)';
+        ctx.fillRect(px, py, ts, ts);
         const side = g.doorInside(x, y);
         const lx = bar ? seatLeaf(px, ts, thick, side?.x ?? 0) : px;
         const ly = bar ? py : seatLeaf(py, ts, thick, side?.y ?? 0);

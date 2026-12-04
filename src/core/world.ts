@@ -1,8 +1,19 @@
-import { Grid } from './grid';
+import { Grid, type DoorAxis } from './grid';
 import { Scheduler, MIN_COST } from './scheduler';
 import { Bus } from './bus';
 import { Rng } from './rng';
-import { DIR_VECTORS, dirFromDelta, inFrontArc, type Dir, type Entity, type Intent, type Windup } from './types';
+import {
+  DIR_VECTORS,
+  dirFromDelta,
+  inFrontArc,
+  type Dir,
+  type Entity,
+  type EntityKind,
+  type Faction,
+  type Intent,
+  type Perception,
+  type Windup,
+} from './types';
 
 export type Tone = 'info' | 'good' | 'bad' | 'warn' | 'debug' | 'muted';
 
@@ -184,6 +195,102 @@ export const ATTACK = { cost: 100, damage: 9, label: 'Strike', verb: 'strike', v
  * table is read against, and the only reason a body can be walked through at all.
  */
 export const PLAYER_MASS = 2;
+
+/**
+ * Everything about a body that a save has to keep. `tags` travels as a list because a Set does not
+ * survive JSON, and `intent` does not travel at all: it is derived from perception on every refresh.
+ */
+export interface EntityState {
+  id: number;
+  kind: EntityKind;
+  name: string;
+  tags: string[];
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  energy: number;
+  speed: number;
+  damage: number;
+  attackCost: number;
+  mass: number;
+  skill: 'swing' | 'swap';
+  readyAt: number;
+  facing: Dir;
+  faction: Faction;
+  alive: boolean;
+  glyph: string;
+  color: string;
+  perception: Perception;
+  lastKnown: { x: number; y: number } | null;
+  seenAt: { x: number; y: number } | null;
+  windup: Windup | null;
+  flash: number;
+}
+
+/** A door is a position plus a leaf; the map is regenerated from the seed around it. */
+export interface DoorState {
+  x: number;
+  y: number;
+  axis: DoorAxis;
+  open: boolean;
+  barred: boolean;
+  /** Unit vector toward the room the leaf serves, which is the side a bar can be worked from. */
+  ix: number;
+  iy: number;
+}
+
+/**
+ * The part of a world that is not already implied by its seed. The dungeon itself is regenerated
+ * from `seed` and `style`, so only what has happened to it since is written down.
+ */
+export interface WorldState {
+  seed: number;
+  style: DungeonStyle;
+  turn: number;
+  beat: number;
+  subticks: number;
+  rng: number;
+  logSeq: number;
+  nextId: number;
+  /** Id of the delver, so the save survives an entity list in any order. */
+  player: number;
+  entities: EntityState[];
+  doors: DoorState[];
+  /** One byte per tile, hex, in row-major order: what has been seen. */
+  explored: string;
+  log: LogLine[];
+}
+
+const entityState = (e: Entity): EntityState => ({
+  id: e.id,
+  kind: e.kind,
+  name: e.name,
+  tags: [...e.tags],
+  x: e.x,
+  y: e.y,
+  hp: e.hp,
+  maxHp: e.maxHp,
+  energy: e.energy,
+  speed: e.speed,
+  damage: e.damage,
+  attackCost: e.attackCost,
+  mass: e.mass,
+  skill: e.skill,
+  readyAt: e.readyAt,
+  facing: e.facing,
+  faction: e.faction,
+  alive: e.alive,
+  glyph: e.glyph,
+  color: e.color,
+  perception: e.perception,
+  lastKnown: e.lastKnown ? { ...e.lastKnown } : null,
+  seenAt: e.seenAt ? { ...e.seenAt } : null,
+  windup: e.windup ? { ...e.windup } : null,
+  flash: 0,
+});
+
+const entityFromState = (s: EntityState): Entity => ({ ...s, tags: new Set(s.tags), intent: null });
 
 export interface AttackPreview {
   base: number;
@@ -1842,6 +1949,92 @@ export class World {
     }
     if (cheb(target, this.player) > 1) return null;
     return { damage: target.damage, cost: target.attackCost, committed: false, swap: false, aim: null };
+  }
+
+  // ---------------------------------------------------------------- persistence
+
+  /**
+   * A world as data. The dungeon is not in here: it comes back from the seed, so a save only has
+   * to carry what happened since the room was carved.
+   */
+  saveState(): WorldState {
+    const g = this.grid;
+    const doors: DoorState[] = [];
+    for (let y = 0; y < g.h; y++) {
+      for (let x = 0; x < g.w; x++) {
+        const axis = g.doorAt(x, y);
+        if (!axis) continue;
+        const inside = g.doorInside(x, y);
+        doors.push({
+          x,
+          y,
+          axis,
+          open: g.isOpenDoor(x, y),
+          barred: g.isBarredDoor(x, y),
+          ix: inside?.x ?? 0,
+          iy: inside?.y ?? 0,
+        });
+      }
+    }
+
+    let explored = '';
+    for (let i = 0; i < g.explored.length; i++) {
+      explored += g.explored[i].toString(16).padStart(2, '0');
+    }
+
+    return {
+      seed: this.seed,
+      style: this.style,
+      turn: this.turn,
+      beat: this.beat,
+      subticks: this.scheduler.subticks,
+      rng: this.rng.state32,
+      logSeq: this.logSeq,
+      nextId: this.nextId,
+      player: this.player.id,
+      entities: this.entities.map(entityState),
+      doors,
+      explored,
+      log: this.log.map((l) => ({ ...l })),
+    };
+  }
+
+  /**
+   * Rebuild from a seed, then lay the saved history over the top. Doors and explored tiles are
+   * applied after the rebuild because the same seed carves the same room, so tile for tile these
+   * land where they were. Anything the save cannot place is simply left as the fresh room has it.
+   */
+  loadState(s: WorldState): void {
+    this.reset(s.seed, s.style);
+    const g = this.grid;
+
+    for (const d of s.doors) {
+      if (!g.inBounds(d.x, d.y)) continue;
+      g.setDoor(d.x, d.y, d.axis, d.ix, d.iy);
+      if (d.barred) g.barDoor(d.x, d.y, d.ix, d.iy);
+      else if (d.open) g.openDoorAt(d.x, d.y);
+    }
+
+    for (let i = 0; i < g.explored.length; i++) {
+      g.explored[i] = parseInt(s.explored.slice(i * 2, i * 2 + 2), 16) || 0;
+    }
+
+    this.entities = s.entities.map(entityFromState);
+    this.player = this.entities.find((e) => e.id === s.player) ?? this.entities.find((e) => e.faction === 'player') ?? this.player;
+    this.scheduler.actors = [];
+    for (const e of this.entities) if (e.kind === 'actor' && e.alive) this.scheduler.add(e);
+
+    this.scheduler.subticks = s.subticks;
+    this.rng.state32 = s.rng;
+    this.logSeq = s.logSeq;
+    this.nextId = s.nextId;
+    this.turn = s.turn;
+    this.beat = s.beat;
+    this.log = s.log;
+    this.gameOver = !this.player.alive;
+    // A save is taken between turns, so the delver is the one owed the next action.
+    this.current = this.player;
+    this.refresh();
   }
 
   // ---------------------------------------------------------------- log

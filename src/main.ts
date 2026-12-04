@@ -10,6 +10,17 @@ import {
   type EnemyDef,
   type Tone,
 } from './core/world';
+import {
+  DEFAULT_SETTINGS,
+  capture,
+  coerceSettings,
+  later,
+  pushRepo,
+  readLocal,
+  readRepo,
+  writeLocal,
+  type Settings,
+} from './core/save';
 import { Renderer } from './ui/render';
 import { DIR_VECTORS, dirFromDelta, type Dir } from './core/types';
 import { planExplore } from './core/autoexplore';
@@ -25,8 +36,32 @@ const startSeed =
 const world = new World(startSeed, 'drill');
 let hover: { x: number; y: number } | null = null;
 
-/** One tile per tick, slow enough to watch and to interrupt. */
-const AUTO_STEP_MS = 45;
+// ---------------------------------------------------------------- persistence
+
+/** Settings travel in the save file, so the screen always shows what was last chosen. */
+const settings: Settings = { ...DEFAULT_SETTINGS };
+/** Revision of the last write. Two copies of the save are ordered by this. */
+let saveRev = 0;
+let saveTimer: number | null = null;
+/** `?seed=` is a deliberate fresh start, so it is never replaced by a save. */
+const forcedSeed = Number.isFinite(seedParam) && seedParam > 0;
+
+function saveNow(): void {
+  const save = capture(world, settings, ++saveRev);
+  writeLocal(save);
+  pushRepo(save);
+}
+
+/** A dragged slider is a burst of changes: one write at the end of it, not one per pixel. */
+function queueSave(): void {
+  if (saveTimer !== null) clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => {
+    saveTimer = null;
+    saveNow();
+  }, 300);
+}
+
+/** One tile per tick, slow enough to watch and to interrupt. Paced by `settings.autoStepMs`. */
 /** Driven by its own timer, not the render loop: stepping must not depend on frames being drawn. */
 const auto: { on: boolean; timer: number | null } = { on: false, timer: null };
 
@@ -92,7 +127,7 @@ function syncUI(): void {
       .join('') +
     '</div>';
 
-  const lines = world.log.slice(-160);
+  const lines = world.log.slice(-settings.logLines);
   // The window can slide as well as grow, so the stamp is both ends of it.
   const stamp = `${lines[0]?.id ?? 0}:${lines[lines.length - 1]?.id ?? 0}`;
   if (logBox.dataset.stamp !== stamp) {
@@ -195,12 +230,87 @@ function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
 }
 
+// ------------------------------------------------------------------ settings
+
+const settingsPanel = document.createElement('div');
+settingsPanel.id = 'settings';
+settingsPanel.hidden = true;
+document.body.appendChild(settingsPanel);
+
+/** Everything on the screen reads from `settings`; this is the one place they are applied. */
+function applySettings(): void {
+  renderer.showMap = settings.minimap;
+}
+
+function renderSettings(): void {
+  settingsPanel.innerHTML = `
+    <div class="card" role="dialog" aria-label="Settings">
+      <h3>Settings</h3>
+      <label class="row"><span>minimap</span><input type="checkbox" data-set="minimap" ${
+        settings.minimap ? 'checked' : ''
+      }><b>${settings.minimap ? 'on' : 'off'}</b></label>
+      <label class="row"><span>auto-explore</span><input type="range" min="10" max="200" step="5" data-set="autoStepMs" value="${
+        settings.autoStepMs
+      }"><b>${settings.autoStepMs} ms</b></label>
+      <label class="row"><span>log lines</span><input type="range" min="40" max="300" step="20" data-set="logLines" value="${
+        settings.logLines
+      }"><b>${settings.logLines}</b></label>
+      <div class="foot">saved with the run · <kbd>Esc</kbd> closes</div>
+    </div>`;
+}
+
+function openSettings(): void {
+  renderSettings();
+  settingsPanel.hidden = false;
+}
+
+function closeSettings(): void {
+  settingsPanel.hidden = true;
+}
+
+function toggleSettings(): void {
+  if (settingsPanel.hidden) openSettings();
+  else closeSettings();
+}
+
+settingsPanel.addEventListener('input', (ev) => {
+  const input = ev.target as HTMLInputElement;
+  const key = input.dataset.set as keyof Settings | undefined;
+  if (!key) return;
+  if (key === 'minimap') settings.minimap = input.checked;
+  else if (key === 'autoStepMs') settings.autoStepMs = Number(input.value);
+  else settings.logLines = Number(input.value);
+  // Nothing typed or dragged can take a setting out of its range.
+  Object.assign(settings, coerceSettings(settings));
+
+  applySettings();
+  const readout = input.parentElement?.querySelector('b');
+  if (readout) {
+    readout.textContent =
+      key === 'minimap'
+        ? settings.minimap
+          ? 'on'
+          : 'off'
+        : key === 'autoStepMs'
+          ? `${settings.autoStepMs} ms`
+          : String(settings.logLines);
+  }
+  syncUI();
+  queueSave();
+});
+
+settingsPanel.addEventListener('click', (ev) => {
+  // The dark around the card closes it, like any overlay.
+  if (ev.target === settingsPanel) closeSettings();
+});
+
 // ------------------------------------------------------------------ actions
 
 function afterPlayerAction(): void {
   world.turn++;
   world.advance();
   syncUI();
+  saveNow();
 }
 
 function playerMove(dir: Dir): void {
@@ -239,6 +349,7 @@ function playerHold(): void {
   world.hold();
   world.advance();
   syncUI();
+  saveNow();
 }
 
 // ------------------------------------------------------------------ auto-explore
@@ -257,7 +368,7 @@ function scheduleAuto(): void {
     if (!auto.on) return;
     autoStep();
     scheduleAuto();
-  }, AUTO_STEP_MS);
+  }, settings.autoStepMs);
 }
 
 function startAuto(): void {
@@ -331,6 +442,14 @@ window.addEventListener('keydown', (ev) => {
     return;
   }
 
+  // The settings screen is modal: Esc opens and closes it, and nothing moves underneath it.
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    toggleSettings();
+    return;
+  }
+  if (!settingsPanel.hidden) return;
+
   if (ev.key === '`' || ev.key === '~' || ev.key === '/') {
     ev.preventDefault();
     el.cmd.focus();
@@ -347,7 +466,10 @@ window.addEventListener('keydown', (ev) => {
   // Toggling the map does not interrupt auto-explore; it is a reading aid, not an action.
   if (ev.key === 'm' || ev.key === 'M') {
     ev.preventDefault();
-    world.logLine(`Minimap ${renderer.toggleMap() ? 'on' : 'off'}.`, 'muted');
+    settings.minimap = !settings.minimap;
+    applySettings();
+    world.logLine(`Minimap ${settings.minimap ? 'on' : 'off'}.`, 'muted');
+    queueSave();
     syncUI();
     return;
   }
@@ -387,6 +509,7 @@ window.addEventListener('keydown', (ev) => {
     world.reset(1000 + Math.floor(Math.random() * 900000));
     hover = null;
     syncUI();
+    saveNow();
   }
 });
 
@@ -442,7 +565,7 @@ const HELP = [
   'spawn <runt|thug|goblin|weaver> [n] · kill · heal · god · reveal',
   'tp <x> <y> · energy <n> · speed <pct>',
   'tag <self|nearest> add|remove <tag>',
-  'reset [seed] · explore · stop · door',
+  'reset [seed] · explore · stop · door · settings',
   'style drill|classic|maze|cavern|hub|lattice',
 ];
 
@@ -606,12 +729,16 @@ function runCommand(raw: string): void {
     case 'clear':
       world.log = [];
       break;
+    case 'settings':
+      openSettings();
+      break;
     default:
       out(`unknown command: ${cmd} — try help`, 'warn');
   }
 
   world.refresh();
   syncUI();
+  saveNow();
 }
 
 el.cmd.addEventListener('keydown', (ev) => {
@@ -635,8 +762,44 @@ function frame(): void {
 
 world.logLine('Two rooms, two lanes, one goblin in the far room. The rest are yours to call in.', 'muted');
 out('bump = weight rule · shift+dir or click = strike · console: spawn <runt|thug|goblin|weaver>', 'muted');
+/**
+ * Load the save, if there is one worth loading. The committed file and this browser's copy are
+ * ordered by revision, because either one may be the other computer's later work. A save that
+ * fails to apply is dropped rather than half-loaded, and the room already on screen stands.
+ */
+async function boot(): Promise<void> {
+  if (forcedSeed) {
+    world.logLine('Fresh room from the seed in the address bar — this run will be saved over the old one.', 'muted');
+    saveNow();
+    return;
+  }
+
+  const save = later(readLocal(), await readRepo());
+  if (!save) {
+    world.logLine('No save yet. This room is now being kept.', 'muted');
+    saveNow();
+    return;
+  }
+
+  try {
+    saveRev = save.rev;
+    Object.assign(settings, coerceSettings(save.settings));
+    world.loadState(save.world);
+    applySettings();
+    world.logLine(`Resumed at turn ${world.turn}, revision ${save.rev}.`, 'muted');
+  } catch {
+    saveRev = 0;
+    Object.assign(settings, DEFAULT_SETTINGS);
+    applySettings();
+    world.logLine('That save did not fit the room. Starting fresh.', 'warn');
+    saveNow();
+  }
+  syncUI();
+}
+
 syncUI();
 requestAnimationFrame(frame);
+void boot();
 
 // Debug handle for DevTools / scripted smoke tests. The in-game console is the normal way in.
 (window as unknown as { delver: World }).delver = world;

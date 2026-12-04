@@ -6,6 +6,15 @@ export class Rng {
     this.state = (seed >>> 0) || 1;
   }
 
+  /** The raw generator state, so a save can pick the same stream up where it left off. */
+  get state32(): number {
+    return this.state;
+  }
+
+  set state32(v: number) {
+    this.state = (v >>> 0) || 1;
+  }
+
   next01(): number {
     this.state = (this.state + 0x6d2b79f5) >>> 0;
     let t = this.state;

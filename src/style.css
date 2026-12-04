@@ -193,6 +193,57 @@ aside {
   user-select: none;
 }
 
+/* Settings: a screen over the game, not a panel in it. */
+#settings {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(4, 8, 12, 0.72);
+}
+#settings[hidden] { display: none; }
+#settings .card {
+  min-width: 340px;
+  padding: 18px 20px;
+  background: #0d151d;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
+  font-size: 12px;
+}
+#settings h3 {
+  margin: 0 0 12px;
+  font-size: 11px;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+#settings .row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  color: #c7d4e0;
+}
+#settings .row span { flex: 1; }
+#settings .row b {
+  width: 64px;
+  text-align: right;
+  color: var(--mint);
+  font-variant-numeric: tabular-nums;
+}
+#settings input[type='range'] { width: 120px; accent-color: var(--mint); }
+#settings input[type='checkbox'] { width: 15px; height: 15px; accent-color: var(--mint); }
+#settings .foot {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 10.5px;
+}
+
 #consolebar {
   display: flex;
   align-items: center;

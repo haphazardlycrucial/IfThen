@@ -39,9 +39,8 @@ function untilLanded(w: World, p: Entity, v: Entity): void {
 {
   const w = new World(7, 'drill');
   const names = w.hostiles().map((h) => h.name);
-  out(names.includes('weaver'), 'the drill has a weaver in it', names.join(', '));
-  const v = w.hostiles().find((h) => h.name === 'weaver');
-  out(Boolean(v && v.skill === 'swap'), 'the weaver is the one that trades', v?.skill ?? 'none');
+  out(names.length === 1, 'the drill starts with one body in it', names.join(', ') || 'empty');
+  out(WEAVER.skill === 'swap' && WEAVER.mass < 2, 'the weaver is light and trades', `mass ${WEAVER.mass}`);
 }
 
 {

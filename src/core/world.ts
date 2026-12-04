@@ -1109,25 +1109,29 @@ export class World {
    * is through the far room. Each one is met where the bump into it can be read.
    */
   private placeDrill(): void {
-    this.spawnEnemy(RUNT, 12, 12);
-    this.spawnEnemy(THUG, 20, 9);
-    // In the north lane, where a trade of tiles costs you the whole corridor.
-    this.spawnEnemy(WEAVER, 26, 8);
+    // One body to start with: the rung-1 goblin, in the smaller room where it has always stood.
+    // Everything else is called in from the console (`spawn runt`, `spawn thug`, `spawn weaver`),
+    // so the room stays empty enough to watch one rule do its thing at a time.
     this.spawnEnemy(BRUISER, 35, 11);
   }
 
-  /** Console helper: drop a fighter within a few tiles of you, for testing the tell. */
-  spawnBruiserNear(): Entity | null {
+  /** Console helper: drop a body of this kind within a few tiles of you. */
+  spawnNear(def: EnemyDef): Entity | null {
     for (let i = 0; i < 200; i++) {
       const x = this.player.x + this.rng.int(11) - 5;
       const y = this.player.y + this.rng.int(11) - 5;
       if (this.grid.isWall(x, y) || this.actorAt(x, y)) continue;
       if (cheb({ x, y }, this.player) < 2) continue;
-      const g = this.spawnBruiser(x, y);
+      const e = this.spawnEnemy(def, x, y);
       this.refresh();
-      return g;
+      return e;
     }
     return null;
+  }
+
+  /** Console helper: a goblin within a few tiles. */
+  spawnBruiserNear(): Entity | null {
+    return this.spawnNear(BRUISER);
   }
 
   // ---------------------------------------------------------------- rules

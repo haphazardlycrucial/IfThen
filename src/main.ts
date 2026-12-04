@@ -1,4 +1,15 @@
-import { World, ATTACK, DUNGEON_STYLES, type DungeonStyle, type Tone } from './core/world';
+import {
+  World,
+  ATTACK,
+  BRUISER,
+  DUNGEON_STYLES,
+  RUNT,
+  THUG,
+  WEAVER,
+  type DungeonStyle,
+  type EnemyDef,
+  type Tone,
+} from './core/world';
 import { Renderer } from './ui/render';
 import { DIR_VECTORS, dirFromDelta, type Dir } from './core/types';
 import { planExplore } from './core/autoexplore';
@@ -417,9 +428,12 @@ function nearbyGoblin() {
   )[0];
 }
 
+/** Everything the console can put in the room, by the name you type. */
+const SPAWN: Record<string, EnemyDef> = { runt: RUNT, thug: THUG, goblin: BRUISER, weaver: WEAVER };
+
 const HELP = [
   'help · state · rules · why · tags',
-  'spawn [n] · kill · heal · god · reveal',
+  'spawn <runt|thug|goblin|weaver> [n] · kill · heal · god · reveal',
   'tp <x> <y> · energy <n> · speed <pct>',
   'tag <self|nearest> add|remove <tag>',
   'reset [seed] · explore · stop · door',
@@ -488,10 +502,18 @@ function runCommand(raw: string): void {
       break;
     }
     case 'spawn': {
-      const n = Math.max(1, Math.min(12, Number(a[0] ?? 1) || 1));
+      // `spawn 3` still means three goblins; a name picks the weight class.
+      const first = (a[0] ?? '').toLowerCase();
+      const numeric = first !== '' && Number.isFinite(Number(first));
+      const def = SPAWN[numeric ? 'goblin' : first || 'goblin'];
+      if (!def) {
+        out(`spawn ${Object.keys(SPAWN).join('|')} [n]`, 'warn');
+        break;
+      }
+      const n = Math.max(1, Math.min(12, Number(numeric ? first : a[1] ?? 1) || 1));
       let spawned = 0;
-      for (let i = 0; i < n; i++) if (world.spawnBruiserNear()) spawned++;
-      out(`spawned ${spawned} goblin(s)`);
+      for (let i = 0; i < n; i++) if (world.spawnNear(def)) spawned++;
+      out(`spawned ${spawned} ${def.name}(s) — ${def.weight}`);
       break;
     }
     case 'kill': {
@@ -605,8 +627,8 @@ function frame(): void {
   requestAnimationFrame(frame);
 }
 
-world.logLine('Two rooms, two lanes: a runt, a thug, a goblin — and a weaver that trades places with you.', 'muted');
-out('bump = weight rule · shift+dir or click = strike · help for the console', 'muted');
+world.logLine('Two rooms, two lanes, one goblin in the far room. The rest are yours to call in.', 'muted');
+out('bump = weight rule · shift+dir or click = strike · console: spawn <runt|thug|goblin|weaver>', 'muted');
 syncUI();
 requestAnimationFrame(frame);
 

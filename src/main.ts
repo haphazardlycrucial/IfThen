@@ -113,7 +113,7 @@ function renderPreview(): string {
 
   if (hover) {
     const target = world.actorAt(hover.x, hover.y);
-    if (target && target.faction !== 'player') {
+    if (target && target.faction !== 'player' && target.mass > p.mass) {
       const preview = world.previewAttack(p, target);
       const counter = world.counterOf(target);
       const rows: string[] = [];
@@ -152,7 +152,7 @@ function renderPreview(): string {
     return h + `<div class="line">${hover.x}, ${hover.y} — too far to step</div>`;
   }
 
-  return h + '<div class="line">hover a tile to see the odds</div>' + '<div class="line">bump an enemy to strike it</div>';
+  return h + '<div class="line">hover a tile to see the odds</div>' + '<div class="line">bump a heavier enemy to strike it, shove a lighter one</div>';
 }
 
 function escapeHtml(s: string): string {
@@ -171,7 +171,7 @@ function playerMove(dir: Dir): void {
   if (!world.canPlayerAct()) return;
   const v = DIR_VECTORS[dir];
   const target = world.actorAt(world.player.x + v.dx, world.player.y + v.dy);
-  if (target && target.faction !== 'player') {
+  if (target && target.faction !== 'player' && target.mass > world.player.mass) {
     if (world.attack(world.player, target)) afterPlayerAction();
     else syncUI();
     return;
@@ -350,7 +350,7 @@ el.canvas.addEventListener('click', (ev) => {
   if (!world.canPlayerAct()) return;
   const t = renderer.tileAt(ev.clientX, ev.clientY);
   const target = world.actorAt(t.x, t.y);
-  if (target && target.faction !== 'player') {
+  if (target && target.faction !== 'player' && target.mass > world.player.mass) {
     if (Math.max(Math.abs(target.x - world.player.x), Math.abs(target.y - world.player.y)) <= 1) {
       if (world.attack(world.player, target)) afterPlayerAction();
       else syncUI();

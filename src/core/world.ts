@@ -30,6 +30,8 @@ export const BRUISER = {
   /** 200 = a full-round commitment, per the tempo table in the design notes. */
   cost: 200,
   damage: 15,
+  /** Heavy: you cannot shift it, so bumping it is always a strike and never a shove. */
+  mass: 3,
   glyph: 'g',
   color: '#f2803c',
   tags: ['flesh', 'sentient', 'greedy', 'can_own'],
@@ -75,6 +77,12 @@ export const DUNGEON_STYLES: DungeonStyle[] = ['classic', 'maze', 'cavern', 'hub
 
 /** One attack for now. Postures come back when they differ in kind, not in size. */
 export const ATTACK = { cost: 100, damage: 9, label: 'Strike', verb: 'strike', verb3: 'strikes' } as const;
+
+/**
+ * What the delver weighs. Gear will move this later; until then it is the medium the whole weight
+ * table is read against, and the only reason a body can be walked through at all.
+ */
+export const PLAYER_MASS = 2;
 
 export interface AttackPreview {
   base: number;
@@ -160,6 +168,7 @@ export class World {
       color: '#6ee7b7',
       hp: 30,
       speed: 100,
+      mass: PLAYER_MASS,
       energy: 100,
       tags: ['flesh', 'sentient', 'can_own'],
       faction: 'player',
@@ -871,6 +880,7 @@ export class World {
     energy?: number;
     damage?: number;
     attackCost?: number;
+    mass?: number;
     tags: string[];
     faction: Entity['faction'];
     facing?: Dir;
@@ -888,6 +898,7 @@ export class World {
       speed: spec.speed,
       damage: spec.damage ?? ATTACK.damage,
       attackCost: spec.attackCost ?? ATTACK.cost,
+      mass: spec.mass ?? PLAYER_MASS,
       readyAt: 100,
       facing: spec.facing ?? 's',
       faction: spec.faction,
@@ -946,6 +957,7 @@ export class World {
       energy: BRUISER.energy,
       damage: BRUISER.damage,
       attackCost: BRUISER.cost,
+      mass: BRUISER.mass,
       tags: [...BRUISER.tags],
       faction: 'goblin',
       facing: 'w',
@@ -1169,7 +1181,10 @@ export class World {
       this.logOnce(e === this.player ? 'The way is blocked.' : `${this.The(e)} bumps the wall.`);
       return false;
     }
-    if (this.actorAt(x, y)) return false;
+    const body = this.actorAt(x, y);
+    // A body is not a wall: weight decides whether it moves or you strike it, and both answers
+    // are progress. Standing still is the one outcome this rule is not allowed to produce.
+    if (body) return body === e ? false : this.bump(e, body, dir);
     if (e.energy < 100) {
       if (e === this.player) this.logLine('Not enough tempo to move (100).', 'muted');
       return false;
@@ -1179,6 +1194,52 @@ export class World {
     e.facing = dir;
     this.spend(e, 100);
     this.bus.emit('moved', e, undefined, { x, y });
+    this.settle();
+    return true;
+  }
+
+  /**
+   * Two bodies, one tile. Weight decides which of you moves.
+   *
+   * Out-massed, you cannot shift it, so the bump becomes your strike. Equal or lighter, it steps
+   * back one and you take its tile. A body with nowhere to step cannot be shifted either — and
+   * hitting it beats standing still — so that shove falls back to the strike too. A bump that
+   * finds no room and nothing to hit refuses, and a refused bump spends nothing: if refusing
+   * cost tempo, being refused would be the punishment.
+   */
+  private bump(actor: Entity, body: Entity, dir: Dir): boolean {
+    actor.facing = dir;
+    if (actor.mass < body.mass) return this.attack(actor, body);
+
+    const v = DIR_VECTORS[dir];
+    const bx = body.x + v.dx;
+    const by = body.y + v.dy;
+    const room =
+      this.grid.inBounds(bx, by) &&
+      !this.grid.isWall(bx, by) &&
+      !(this.grid.isDoor(bx, by) && !this.grid.isOpenDoor(bx, by)) &&
+      !this.actorAt(bx, by);
+    if (!room) return this.attack(actor, body);
+
+    if (actor.energy < 100) {
+      if (actor === this.player) this.logLine('Not enough tempo to shoulder past (100).', 'muted');
+      return false;
+    }
+
+    const tx = body.x;
+    const ty = body.y;
+    body.x = bx;
+    body.y = by;
+    actor.x = tx;
+    actor.y = ty;
+    this.spend(actor, 100);
+    this.logLine(
+      actor === this.player
+        ? `You shoulder the ${body.name} aside.`
+        : `${this.The(actor)} shoulders past the ${body.name}.`,
+      'muted',
+    );
+    this.bus.emit('shoved', actor, body, { x: bx, y: by });
     this.settle();
     return true;
   }
@@ -1209,6 +1270,10 @@ export class World {
     });
 
     const doors: Array<{ x: number; y: number }> = [];
+    // The front tile of a diagonal facing is diagonal, and that leaf is the one you are looking at —
+    // at a double door the two cardinal leaves flank it, so it has to rank first or F works a
+    // partner leaf while the one dead ahead stays shut.
+    if (v.dx !== 0 && v.dy !== 0) doors.push({ x: p.x + v.dx, y: p.y + v.dy });
     for (const d of ahead) {
       const n = DIR_VECTORS[d];
       doors.push({ x: p.x + n.dx, y: p.y + n.dy });
@@ -1425,6 +1490,10 @@ export class World {
 
     for (const c of candidates) {
       if (this.grid.isWall(c.x, c.y) || this.actorAt(c.x, c.y)) continue;
+      // It has no way to work a door, so a shut one is a wall to it. Aiming at one also starved
+      // the scheduler: a refused step spends nothing, so the creature stayed ready for ever and
+      // nobody else was ever granted tempo.
+      if (this.grid.isDoor(c.x, c.y) && !this.grid.isOpenDoor(c.x, c.y)) continue;
       return { x: c.x, y: c.y, dir: dirFromDelta(c.x - from.x, c.y - from.y) ?? 's' };
     }
     return null;
@@ -1487,7 +1556,8 @@ export class World {
       const v = DIR_VECTORS[d];
       const nx = a.x + v.dx;
       const ny = a.y + v.dy;
-      if (!this.grid.isWall(nx, ny) && !this.actorAt(nx, ny)) {
+      const shutDoor = this.grid.isDoor(nx, ny) && !this.grid.isOpenDoor(nx, ny);
+      if (!this.grid.isWall(nx, ny) && !this.actorAt(nx, ny) && !shutDoor) {
         this.moveTo(a, nx, ny, d);
         return;
       }

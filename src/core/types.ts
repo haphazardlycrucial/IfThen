@@ -71,6 +71,11 @@ export interface Entity {
   damage: number;
   /** Tempo its attack costs, which for a banked swing is more than one turn. */
   attackCost: number;
+  /**
+   * Weight class: 1 light, 2 medium, 3 heavy. Only decides who shifts whom when two bodies want
+   * the same tile — it is a comparison between two things, never a stat with its own effects.
+   */
+  mass: number;
   /** Set while a heavy swing is promised to a tile. Facing is locked for as long as it is set. */
   windup: Windup | null;
   /** Tempo this actor needs before the scheduler offers it a turn. Raised to bank for a big action. */

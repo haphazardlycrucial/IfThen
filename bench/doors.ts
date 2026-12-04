@@ -156,18 +156,17 @@ if (!walkDoor) {
   walk.player.facing = through;
   walk.refresh();
   const shutFromInside = walk.workDoor();
+  check('standing in the doorway: F shuts it', shutFromInside && g.isClosedDoor(x, y));
   check(
-    'standing in the doorway: F shuts it and steps you off the threshold',
-    shutFromInside &&
-      g.isClosedDoor(x, y) &&
-      !(walk.player.x === x && walk.player.y === y) &&
-      !g.isWall(walk.player.x, walk.player.y) &&
-      !g.isDoor(walk.player.x, walk.player.y),
+    'standing in the doorway: shutting it does not move you',
+    walk.player.x === x && walk.player.y === y,
   );
-  check(
-    'standing in the doorway: you are back on the side you came from',
-    walk.player.x === near.x && walk.player.y === near.y,
-  );
+  check('standing in the doorway: the shut leaf is still solid and opaque', g.blocksSight(x, y));
+
+  // ...and you can walk out either way from the frame you are standing in.
+  refill(walk);
+  const steppedOut = walk.move(walk.player, through) && walk.player.x === far.x && walk.player.y === far.y;
+  check('standing in the closed frame: you can still step out the far side', steppedOut);
 }
 
 function audit(style: DungeonStyle): { doors: number; singles: number; pairs: number; barred: number; bad: number; notes: string[]; coverage: number } {

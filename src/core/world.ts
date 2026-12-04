@@ -45,8 +45,6 @@ export interface AttackPreview {
 const cheb = (a: { x: number; y: number }, b: { x: number; y: number }): number =>
   Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 
-const NEIGH4: Array<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-
 export class World {
   seed: number;
   style: DungeonStyle;
@@ -1045,32 +1043,11 @@ export class World {
       : this.openDoor(target.x, target.y);
   }
 
-  /** Where you end up when you shut a door you are standing in: back the way you came. */
-  private stepOutOfDoor(x: number, y: number): { x: number; y: number } | null {
-    const v = DIR_VECTORS[this.player.facing];
-    const candidates: Array<{ x: number; y: number }> = [
-      { x: x - v.dx, y: y - v.dy },
-      { x: x + v.dx, y: y + v.dy },
-    ];
-    for (const [dx, dy] of NEIGH4) candidates.push({ x: x + dx, y: y + dy });
-    for (const t of candidates) {
-      if (this.grid.isWall(t.x, t.y) || this.grid.isDoor(t.x, t.y)) continue;
-      if (this.actorAt(t.x, t.y)) continue;
-      return t;
-    }
-    return null;
-  }
-
   private closeDoor(x: number, y: number): boolean {
     const p = this.player;
-    // Shutting the doorway you are standing in means stepping off the threshold first. You came
-    // in from one side, so that is the side you go back to — the door closes behind you.
+    // Shutting a door never moves you. A doorway you are standing in is still yours to pull to:
+    // the leaf swings shut in the frame around you and you keep the side you chose to stand on.
     const standingIn = x === p.x && y === p.y;
-    const out = standingIn ? this.stepOutOfDoor(x, y) : null;
-    if (standingIn && !out) {
-      this.logOnce('No room to step out of the doorway.');
-      return false;
-    }
     if (!standingIn && this.actorAt(x, y)) {
       this.logOnce('Something is standing in the doorway.');
       return false;
@@ -1079,13 +1056,9 @@ export class World {
       this.logLine('Not enough tempo to close the door (100).', 'muted');
       return false;
     }
-    if (out) {
-      p.x = out.x;
-      p.y = out.y;
-    }
     if (!this.grid.closeDoorAt(x, y)) return false;
     this.spend(p, 100);
-    this.logLine(standingIn ? 'You pull the door shut behind you.' : 'You pull the door shut.', 'muted');
+    this.logLine(standingIn ? 'You pull the door shut around you.' : 'You pull the door shut.', 'muted');
     this.settle();
     return true;
   }

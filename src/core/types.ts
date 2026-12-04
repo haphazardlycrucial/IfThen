@@ -41,6 +41,19 @@ export type Intent =
   | { type: 'move'; x: number; y: number }
   | { type: 'wait'; x: number; y: number };
 
+/**
+ * A heavy swing paid in two beats: the deposit when the creature commits, the landing on its next
+ * turn. The tile is captured at commit and never follows you — that gap is the whole fight.
+ */
+export interface Windup {
+  x: number;
+  y: number;
+  dir: Dir;
+  damage: number;
+  /** Tempo still owed before the swing lands. */
+  owed: number;
+}
+
 export interface Entity {
   id: number;
   kind: EntityKind;
@@ -54,6 +67,12 @@ export interface Entity {
   energy: number;
   /** Speed as a percentage of normal (100 = normal). */
   speed: number;
+  /** Damage of this creature's own attack. Not the player's verb. */
+  damage: number;
+  /** Tempo its attack costs, which for a banked swing is more than one turn. */
+  attackCost: number;
+  /** Set while a heavy swing is promised to a tile. Facing is locked for as long as it is set. */
+  windup: Windup | null;
   /** Tempo this actor needs before the scheduler offers it a turn. Raised to bank for a big action. */
   readyAt: number;
   facing: Dir;

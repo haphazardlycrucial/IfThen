@@ -122,10 +122,18 @@ function renderPreview(): string {
         `<div class="line">${target.name} ${target.hp} → <b>${preview.targetHpAfter}</b> ${preview.kill ? '<span class="kill">(dies)</span>' : `(−${preview.total})`}</div>`,
       );
       if (preview.flanked) rows.push(`<div class="line good">outside its guard: +${preview.bonus}</div>`);
+      if (target.windup)
+        rows.push(
+          `<div class="line hit">committed — ${target.windup.damage} lands on ${target.windup.x}, ${target.windup.y} next turn</div>`,
+        );
       rows.push(
         `<div class="line">it is <b>${target.perception}</b>${target.perception === 'unaware' ? ' — it has not seen you' : ''}</div>`,
       );
-      if (counter) rows.push(`<div class="line">it answers with <span class="hit">${counter.damage}</span></div>`);
+      if (counter)
+        rows.push(
+          `<div class="line">it answers with <span class="hit">${counter.damage}</span> for ${counter.cost} tempo` +
+            `${counter.committed ? ' — already promised to that tile' : ''}</div>`,
+        );
       else rows.push(`<div class="line">out of its reach right now</div>`);
       rows.push(`<div class="line">tempo after: <b>${Math.max(0, Math.floor(p.energy - preview.cost))}</b></div>`);
       return h + rows.join('');
@@ -451,7 +459,7 @@ function runCommand(raw: string): void {
     case 'spawn': {
       const n = Math.max(1, Math.min(12, Number(a[0] ?? 1) || 1));
       let spawned = 0;
-      for (let i = 0; i < n; i++) if (world.spawnGoblinNear()) spawned++;
+      for (let i = 0; i < n; i++) if (world.spawnBruiserNear()) spawned++;
       out(`spawned ${spawned} goblin(s)`);
       break;
     }

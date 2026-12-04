@@ -1,6 +1,6 @@
 import { World, DUNGEON_STYLES, type DungeonStyle } from '../src/core/world';
 import { planExploreAs, type ExplorePolicy } from '../src/core/autoexplore';
-import { takeStep } from './harness';
+import { takeStep, clearHostiles } from './harness';
 
 const POLICIES: ExplorePolicy[] = (process.env.POLICIES ?? 'nearest,momentum,value,sight,biggest,deep').split(',') as ExplorePolicy[];
 const SEEDS: number[] = (process.env.SEEDS ?? '7,21,44,123,500')
@@ -31,6 +31,8 @@ interface Result {
 
 function run(seed: number, style: DungeonStyle, policy: ExplorePolicy): Result {
   const w = new World(seed, style);
+  // Navigation only: a fighter parked in a corridor is a fight, and this bench does not fight.
+  clearHostiles(w);
   const floor = countFloor(w);
   let steps = 0;
   let capped = false;

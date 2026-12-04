@@ -14,8 +14,35 @@ export interface LogLine {
 
 const GRID_W = 128;
 const GRID_H = 80;
-/** Hostiles are off while movement and light are being dialled in. */
-const SPAWN_ENEMIES = false;
+
+/**
+ * Rung 1's enemy: one verb, and it is legible. The swing costs two turns' tempo, so it has to be
+ * banked, and banking means standing still with its facing locked while you look at the price of
+ * your next move. Damage is half the delver's bar: you cannot trade with it, you can only read it.
+ */
+export const BRUISER = {
+  name: 'goblin',
+  // Four of your strikes, or three from behind. Short enough to be one fight, long enough that its
+  // two-turn swing actually lands: at 22 it died to three attacks without ever resolving.
+  hp: 32,
+  speed: 90,
+  energy: 60,
+  /** 200 = a full-round commitment, per the tempo table in the design notes. */
+  cost: 200,
+  damage: 15,
+  glyph: 'g',
+  color: '#f2803c',
+  tags: ['flesh', 'sentient', 'greedy', 'can_own'],
+  /** How far the spawned fighter must stand from the player: past the light, before the far side. */
+  minDistance: 7,
+} as const;
+
+/**
+ * The landing is a full turn's worth of tempo on top of the wind-up, which is why the whole thing
+ * costs 200. Promising the swing emptyies the creature's bank, so it can never land on the turn it
+ * was announced — that one-beat gap is the whole fight, and it is a rule, not a timer.
+ */
+const WINDUP_LANDING = 100;
 
 interface Room {
   x: number;
@@ -141,10 +168,11 @@ export class World {
 
     this.barDoors({ x: this.player.x, y: this.player.y }, doors);
 
-    if (SPAWN_ENEMIES) this.spawnGoblin(this.player.x + 4, this.player.y);
-
     this.placeBraziers();
 
+    // Sight first: the spawn is not allowed to stand in the light you open your eyes in.
+    this.refresh();
+    this.placeBruiser();
     this.refresh();
     this.advance();
   }
@@ -841,6 +869,8 @@ export class World {
     hp: number;
     speed: number;
     energy?: number;
+    damage?: number;
+    attackCost?: number;
     tags: string[];
     faction: Entity['faction'];
     facing?: Dir;
@@ -856,6 +886,8 @@ export class World {
       maxHp: spec.hp,
       energy: spec.energy ?? 0,
       speed: spec.speed,
+      damage: spec.damage ?? ATTACK.damage,
+      attackCost: spec.attackCost ?? ATTACK.cost,
       readyAt: 100,
       facing: spec.facing ?? 's',
       faction: spec.faction,
@@ -864,6 +896,7 @@ export class World {
       color: spec.color,
       perception: 'unaware',
       lastKnown: null,
+      windup: null,
       intent: null,
       flash: 0,
     };
@@ -872,29 +905,61 @@ export class World {
     return e;
   }
 
-  spawnGoblin(x = this.player.x + 3, y = this.player.y): Entity {
+  /**
+   * One fighter per level, standing somewhere you can reach and cannot see. This replaces the
+   * placeholder that sat behind `SPAWN_ENEMIES`: that spawned four tiles east of you without
+   * asking about the rock in between, so half the time the "enemy" was inside a wall.
+   *
+   * Closest unseen, reachable tile at least `minDistance` away, so the fight is met early but is
+   * never an ambush on the opening turn.
+   */
+  private placeBruiser(): Entity | null {
+    const g = this.grid;
+    const reach = this.reachableFrom(this.player.x, this.player.y);
+    let best: { x: number; y: number; d: number } | null = null;
+
+    for (let y = 2; y < g.h - 2; y++) {
+      for (let x = 2; x < g.w - 2; x++) {
+        if (g.isWall(x, y) || reach[g.idx(x, y)] !== 1) continue;
+        if (g.isDoor(x, y)) continue;
+        if (g.isVisible(x, y)) continue;
+        if (this.entities.some((e) => e.alive && e.x === x && e.y === y)) continue;
+        const d = cheb({ x, y }, this.player);
+        if (d < BRUISER.minDistance) continue;
+        if (!best || d < best.d || (d === best.d && this.rng.chance(0.5))) best = { x, y, d };
+      }
+    }
+
+    if (!best) return null;
+    return this.spawnBruiser(best.x, best.y);
+  }
+
+  spawnBruiser(x = this.player.x + 3, y = this.player.y): Entity {
     return this.spawn({
-      name: 'goblin',
+      name: BRUISER.name,
       x: Math.max(1, Math.min(this.grid.w - 2, x)),
       y: Math.max(1, Math.min(this.grid.h - 2, y)),
-      glyph: 'g',
-      color: '#f2803c',
-      hp: 22,
-      speed: 90,
-      energy: 60,
-      tags: ['flesh', 'sentient', 'greedy', 'can_own'],
+      glyph: BRUISER.glyph,
+      color: BRUISER.color,
+      hp: BRUISER.hp,
+      speed: BRUISER.speed,
+      energy: BRUISER.energy,
+      damage: BRUISER.damage,
+      attackCost: BRUISER.cost,
+      tags: [...BRUISER.tags],
       faction: 'goblin',
       facing: 'w',
     });
   }
 
-  spawnGoblinNear(): Entity | null {
+  /** Console helper: drop a fighter within a few tiles of you, for testing the tell. */
+  spawnBruiserNear(): Entity | null {
     for (let i = 0; i < 200; i++) {
       const x = this.player.x + this.rng.int(11) - 5;
       const y = this.player.y + this.rng.int(11) - 5;
       if (this.grid.isWall(x, y) || this.actorAt(x, y)) continue;
       if (cheb({ x, y }, this.player) < 2) continue;
-      const g = this.spawnGoblin(x, y);
+      const g = this.spawnBruiser(x, y);
       this.refresh();
       return g;
     }
@@ -937,7 +1002,14 @@ export class World {
         t.hp = Math.max(0, t.hp - total);
         t.flash = 1;
         this.shake = Math.min(1.2, this.shake + total / 16 + 0.2);
-        this.bus.emit('damaged', e.source, t, { amount: total, flanked: Boolean(e.data.flanked) }, e.depth + 1);
+        this.bus.emit(
+          'damaged',
+          e.source,
+          t,
+          // The verb has to survive the hop or a hammer reads as a strike.
+          { amount: total, flanked: Boolean(e.data.flanked), verb: e.data.verb },
+          e.depth + 1,
+        );
       },
     });
 
@@ -952,13 +1024,14 @@ export class World {
         if (!t) return;
         const amount = Number(e.data.amount ?? 0);
         const flanked = Boolean(e.data.flanked);
+        const verb = String(e.data.verb ?? ATTACK.verb3);
         const hp = ` (${t.hp}/${t.maxHp})`;
         if (t === this.player) {
-          this.logLine(`${a ? this.The(a) : 'Something'} ${ATTACK.verb3} you for ${amount}.${flanked ? ' Flanked.' : ''}${hp}`, 'bad');
+          this.logLine(`${a ? this.The(a) : 'Something'} ${verb} you for ${amount}.${flanked ? ' Flanked.' : ''}${hp}`, 'bad');
         } else if (a === this.player) {
           this.logLine(`You ${ATTACK.verb} the ${t.name} for ${amount}.${flanked ? ' Outside its guard.' : ''}${hp}`, 'good');
         } else {
-          this.logLine(`${a ? this.The(a) : 'Something'} ${ATTACK.verb3} the ${t.name} for ${amount}.${hp}`, 'info');
+          this.logLine(`${a ? this.The(a) : 'Something'} ${verb} the ${t.name} for ${amount}.${hp}`, 'info');
         }
         if (t.hp === 0) this.shake = 1.2;
       },
@@ -1209,14 +1282,51 @@ export class World {
 
   attack(attacker: Entity, target: Entity): boolean {
     if (!attacker.alive || !target.alive) return false;
-    if (attacker.energy < ATTACK.cost) return false;
+    if (attacker.energy < attacker.attackCost) return false;
     if (cheb(attacker, target) > 1) return false;
     const d = dirFromDelta(target.x - attacker.x, target.y - attacker.y);
     if (d) attacker.facing = d;
-    this.spend(attacker, ATTACK.cost);
-    this.bus.emit('attack', attacker, target, { base: ATTACK.damage });
+    this.spend(attacker, attacker.attackCost);
+    this.bus.emit('attack', attacker, target, { base: attacker.damage });
     this.settle();
     return true;
+  }
+
+  /**
+   * The tell. The creature stops, locks its facing, and promises its swing to the tile you are on.
+   * It pays the deposit now, which leaves it short of its own cost — so the beat you are owed
+   * arrives before the swing does, and the swing lands whether you are still there or not.
+   */
+  private commit(a: Entity): void {
+    const d = dirFromDelta(this.player.x - a.x, this.player.y - a.y);
+    if (d) a.facing = d;
+    // Whatever is in the bank goes into the wind-up. Emptying it is what guarantees the beat: a
+    // swing that could be paid out of a saved turn would never be answerable.
+    this.spend(a, a.energy);
+    a.windup = { x: this.player.x, y: this.player.y, dir: a.facing, damage: a.damage, owed: WINDUP_LANDING };
+    a.readyAt = WINDUP_LANDING;
+    this.logLine(`${this.The(a)} draws back — ${a.damage} on that tile.`, 'warn');
+    this.bus.emit('waited', a);
+    this.settle();
+  }
+
+  /** The landing: it hits the tile it was promised to, and nothing else. */
+  private resolveSwing(a: Entity): void {
+    const w = a.windup;
+    if (!w) return;
+    a.windup = null;
+    a.readyAt = 100;
+    this.spend(a, Math.min(w.owed, a.energy));
+    a.facing = w.dir;
+
+    const victim = this.actorAt(w.x, w.y);
+    if (victim && victim.alive && victim.faction !== a.faction) {
+      this.bus.emit('attack', a, victim, { base: w.damage, verb: 'hammers' });
+    } else {
+      this.logLine(`${this.The(a)} swings at the ground where you stood.`);
+      this.bus.emit('swing-missed', a, undefined, { x: w.x, y: w.y });
+    }
+    this.settle();
   }
 
   wait(e: Entity): void {
@@ -1279,6 +1389,11 @@ export class World {
   }
 
   intentFor(e: Entity): Intent | null {
+    // A committed swing is a promise about a tile, and it stays on the board even if you break
+    // sight of it: a tell you can lose is not a tell.
+    if (e.windup) {
+      return { type: 'attack', x: e.windup.x, y: e.windup.y, damage: e.windup.damage };
+    }
     if (e.perception === 'engaged') {
       if (cheb(e, this.player) <= 1) {
         return { type: 'attack', x: this.player.x, y: this.player.y, damage: ATTACK.damage };
@@ -1333,9 +1448,12 @@ export class World {
   }
 
   private actAI(a: Entity): void {
+    // Its whole turn is the swing once it has committed: no stepping, no re-facing, no chasing.
+    if (a.windup) return void this.resolveSwing(a);
+
     if (a.perception === 'engaged') {
       if (cheb(a, this.player) <= 1) {
-        if (a.energy >= ATTACK.cost) return void this.attack(a, this.player);
+        if (a.energy >= MIN_COST) return void this.commit(a);
         return void this.wait(a);
       }
       const step = this.stepToward(a, this.player.x, this.player.y);
@@ -1383,25 +1501,39 @@ export class World {
   previewAttack(attacker: Entity, target: Entity): AttackPreview {
     const from = dirFromDelta(attacker.x - target.x, attacker.y - target.y);
     const flanked = from !== null && !inFrontArc(target.facing, from);
-    const bonus = flanked ? Math.max(1, Math.ceil(ATTACK.damage * 0.4)) : 0;
-    const total = ATTACK.damage + bonus;
+    const bonus = flanked ? Math.max(1, Math.ceil(attacker.damage * 0.4)) : 0;
+    const total = attacker.damage + bonus;
     const hpAfter = Math.max(0, target.hp - total);
     return {
-      base: ATTACK.damage,
+      base: attacker.damage,
       bonus,
       total,
       flanked,
-      cost: ATTACK.cost,
-      affordable: attacker.energy >= ATTACK.cost,
+      cost: attacker.attackCost,
+      affordable: attacker.energy >= attacker.attackCost,
       targetHpAfter: hpAfter,
       kill: hpAfter === 0,
     };
   }
 
-  counterOf(target: Entity): { damage: number } | null {
+  /**
+   * What it can do to you from where it stands. A committed swing is already promised to a tile,
+   * so it answers with the price of that tile rather than with "something adjacent".
+   */
+  counterOf(
+    target: Entity,
+  ): { damage: number; cost: number; committed: boolean; aim: { x: number; y: number } | null } | null {
     if (!target.alive || target.faction === 'player') return null;
+    if (target.windup) {
+      return {
+        damage: target.windup.damage,
+        cost: target.windup.owed,
+        committed: true,
+        aim: { x: target.windup.x, y: target.windup.y },
+      };
+    }
     if (cheb(target, this.player) > 1) return null;
-    return { damage: ATTACK.damage };
+    return { damage: target.damage, cost: target.attackCost, committed: false, aim: null };
   }
 
   // ---------------------------------------------------------------- log

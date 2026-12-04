@@ -1,7 +1,7 @@
 import { World, DUNGEON_STYLES, type DungeonStyle } from '../src/core/world';
 import { planExploreAs } from '../src/core/autoexplore';
 import { dirFromDelta } from '../src/core/types';
-import { takeStep } from './harness';
+import { takeStep, clearHostiles } from './harness';
 
 const SEEDS = [7, 21, 44, 123, 500];
 
@@ -228,6 +228,8 @@ function audit(style: DungeonStyle): Audit {
 
   for (const seed of SEEDS) {
     const w = new World(seed, style);
+    // The walk below is about doors, so the fighter is not allowed to stand in a doorway.
+    clearHostiles(w);
     const g = w.grid;
     const reach = flood(w, () => false);
 

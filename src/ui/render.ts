@@ -505,12 +505,18 @@ export class Renderer {
       const tx = (e.intent.x + 0.5) * ts;
       const ty = (e.intent.y + 0.5) * ts;
       const engaged = e.perception === 'engaged';
+      // A committed swing is promised, not coming: solid and heavy so it reads as a clock.
+      const committed = Boolean(e.windup);
 
       if (e.intent.type !== 'wait') {
         ctx.save();
-        ctx.setLineDash(engaged ? [6, 4] : [2, 5]);
-        ctx.strokeStyle = engaged ? 'rgba(255, 107, 93, 0.75)' : 'rgba(242, 176, 60, 0.6)';
-        ctx.lineWidth = 1.8;
+        ctx.setLineDash(committed ? [] : engaged ? [6, 4] : [2, 5]);
+        ctx.strokeStyle = committed
+          ? 'rgba(255, 107, 93, 0.95)'
+          : engaged
+            ? 'rgba(255, 107, 93, 0.75)'
+            : 'rgba(242, 176, 60, 0.6)';
+        ctx.lineWidth = committed ? 2.8 : 1.8;
         ctx.beginPath();
         ctx.moveTo(cx, cy);
         ctx.lineTo(tx, ty);

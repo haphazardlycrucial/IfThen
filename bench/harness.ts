@@ -2,6 +2,19 @@ import type { World } from '../src/core/world';
 import { dirFromDelta } from '../src/core/types';
 
 /**
+ * For benches that measure routes, not fights. The fighter stands in the world now, and in a
+ * one-cell maze a fighter is a wall — a real encounter, but combat, not navigation.
+ */
+export function clearHostiles(w: World): void {
+  for (const e of w.entities) {
+    if (e.kind !== 'actor' || e.faction === 'player') continue;
+    e.alive = false;
+    w.scheduler.remove(e);
+  }
+  w.refresh();
+}
+
+/**
  * One beat of exploration for the benches. In the game auto-explore stops at a shut door; the bench
  * presses F instead, so a policy can still be measured against the whole map.
  */

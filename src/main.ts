@@ -9,7 +9,9 @@ const seedParam = Number(params.get('seed'));
 const startSeed =
   Number.isFinite(seedParam) && seedParam > 0 ? Math.floor(seedParam) : 1000 + Math.floor(Math.random() * 900000);
 
-const world = new World(startSeed);
+// The drill, not a rolled level: two rooms and three weights, so a rule is felt in a few turns.
+// `style classic` in the console rolls the real dungeon again.
+const world = new World(startSeed, 'drill');
 let hover: { x: number; y: number } | null = null;
 
 /** One tile per tick, slow enough to watch and to interrupt. */
@@ -113,10 +115,18 @@ function renderPreview(): string {
 
   if (hover) {
     const target = world.actorAt(hover.x, hover.y);
-    if (target && target.faction !== 'player' && target.mass > p.mass) {
+    if (target && target.faction !== 'player') {
       const preview = world.previewAttack(p, target);
       const counter = world.counterOf(target);
       const rows: string[] = [];
+      const room = world.shoveRoom(p, target);
+      const weight =
+        target.mass > p.mass ? 'heavier than you' : target.mass < p.mass ? 'lighter than you' : 'your weight';
+      rows.push(
+        `<div class="line"><b>${weight}</b> — ${
+          target.mass > p.mass ? 'a bump is a strike' : room ? 'a bump shoves it a tile' : 'no floor behind it, so a bump strikes'
+        }</div>`,
+      );
       rows.push(`<div class="line"><b>${ATTACK.label}</b> · ${preview.cost} tempo</div>`);
       rows.push(
         `<div class="line">${target.name} ${target.hp} → <b>${preview.targetHpAfter}</b> ${preview.kill ? '<span class="kill">(dies)</span>' : `(−${preview.total})`}</div>`,
@@ -152,7 +162,7 @@ function renderPreview(): string {
     return h + `<div class="line">${hover.x}, ${hover.y} — too far to step</div>`;
   }
 
-  return h + '<div class="line">hover a tile to see the odds</div>' + '<div class="line">bump a heavier enemy to strike it, shove a lighter one</div>';
+  return h + '<div class="line">hover a tile to see the odds</div>' + '<div class="line">walk into a body: heavier is a strike, lighter is a shove</div>' + '<div class="line">shift+direction or click strikes whatever is next to you</div>';
 }
 
 function escapeHtml(s: string): string {
@@ -177,6 +187,24 @@ function playerMove(dir: Dir): void {
     return;
   }
   if (world.move(world.player, dir)) afterPlayerAction();
+  else syncUI();
+}
+
+/**
+ * A lunge: hit whatever is in that direction, whatever it weighs. Walking into a body is the
+ * weight rule (shove or strike); this is you choosing to strike, and it is the only way a lighter
+ * body can be hurt at all.
+ */
+function playerStrike(dir: Dir): void {
+  if (!world.canPlayerAct()) return;
+  const v = DIR_VECTORS[dir];
+  const target = world.actorAt(world.player.x + v.dx, world.player.y + v.dy);
+  if (!target || target.faction === 'player') {
+    world.logLine('Nothing within reach.', 'muted');
+    syncUI();
+    return;
+  }
+  if (world.attack(world.player, target)) afterPlayerAction();
   else syncUI();
 }
 
@@ -304,7 +332,9 @@ window.addEventListener('keydown', (ev) => {
   const dir = CODES[ev.code];
   if (dir) {
     ev.preventDefault();
-    playerMove(dir);
+    // Shift turns the step into a lunge: a bump is the weight rule, this is a chosen strike.
+    if (ev.shiftKey) playerStrike(dir);
+    else playerMove(dir);
     return;
   }
 
@@ -350,12 +380,13 @@ el.canvas.addEventListener('click', (ev) => {
   if (!world.canPlayerAct()) return;
   const t = renderer.tileAt(ev.clientX, ev.clientY);
   const target = world.actorAt(t.x, t.y);
-  if (target && target.faction !== 'player' && target.mass > world.player.mass) {
+  if (target && target.faction !== 'player') {
+    // Clicking a body means hit it. Walking into one is the weight rule, not this.
     if (Math.max(Math.abs(target.x - world.player.x), Math.abs(target.y - world.player.y)) <= 1) {
       if (world.attack(world.player, target)) afterPlayerAction();
       else syncUI();
+      return;
     }
-    return;
   }
   const dx = t.x - world.player.x;
   const dy = t.y - world.player.y;
@@ -392,7 +423,7 @@ const HELP = [
   'tp <x> <y> · energy <n> · speed <pct>',
   'tag <self|nearest> add|remove <tag>',
   'reset [seed] · explore · stop · door',
-  'style classic|maze|cavern|hub|lattice',
+  'style drill|classic|maze|cavern|hub|lattice',
 ];
 
 function runCommand(raw: string): void {
@@ -574,8 +605,8 @@ function frame(): void {
   requestAnimationFrame(frame);
 }
 
-world.logLine('You step into a cold room. Something is breathing at the far end.', 'muted');
-out('rung 0/1 slice — type help for the console', 'muted');
+world.logLine('Two rooms, two lanes, three of them: one heavier, one your weight, one lighter.', 'muted');
+out('bump = weight rule · shift+dir or click = strike · help for the console', 'muted');
 syncUI();
 requestAnimationFrame(frame);
 

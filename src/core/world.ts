@@ -16,11 +16,34 @@ const GRID_W = 128;
 const GRID_H = 80;
 
 /**
+ * One weight class of enemy, written down as a row instead of a code path. Three of these differ
+ * in nothing but their numbers, and the numbers that matter are mass and the swing.
+ */
+export interface EnemyDef {
+  name: string;
+  hp: number;
+  speed: number;
+  energy: number;
+  /** Tempo its swing costs: 200 is a full-round bank, 100 lands on the next beat. */
+  cost: number;
+  damage: number;
+  /** 1 light, 2 your weight, 3 heavy — what a bump into it does, and nothing else. */
+  mass: number;
+  glyph: string;
+  color: string;
+  tags: readonly string[];
+  /** How far the placed fighter must stand from the player: past the light, before the far side. */
+  minDistance: number;
+  /** Said in weight terms, because that is the thing the drill is asking you to notice. */
+  weight: string;
+}
+
+/**
  * Rung 1's enemy: one verb, and it is legible. The swing costs two turns' tempo, so it has to be
  * banked, and banking means standing still with its facing locked while you look at the price of
  * your next move. Damage is half the delver's bar: you cannot trade with it, you can only read it.
  */
-export const BRUISER = {
+export const BRUISER: EnemyDef = {
   name: 'goblin',
   // Four of your strikes, or three from behind. Short enough to be one fight, long enough that its
   // two-turn swing actually lands: at 22 it died to three attacks without ever resolving.
@@ -35,9 +58,44 @@ export const BRUISER = {
   glyph: 'g',
   color: '#f2803c',
   tags: ['flesh', 'sentient', 'greedy', 'can_own'],
-  /** How far the spawned fighter must stand from the player: past the light, before the far side. */
   minDistance: 7,
-} as const;
+  weight: 'heavier than you',
+};
+
+/**
+ * Your own weight. A bump shoves it back a tile and you take its place — which also means it can
+ * shove you, so the middle weight is the one that answers in kind rather than in damage.
+ */
+export const THUG: EnemyDef = {
+  name: 'thug',
+  hp: 24,
+  speed: 100,
+  energy: 100,
+  cost: 200,
+  damage: 12,
+  mass: 2,
+  glyph: 't',
+  color: '#7aa2d6',
+  tags: ['flesh', 'sentient', 'greedy', 'can_own'],
+  minDistance: 7,
+  weight: 'your weight',
+};
+
+/** Lighter than you: one shove sends it where you want it, and it comes back faster than it left. */
+export const RUNT: EnemyDef = {
+  name: 'runt',
+  hp: 12,
+  speed: 130,
+  energy: 100,
+  cost: 100,
+  damage: 6,
+  mass: 1,
+  glyph: 'r',
+  color: '#8fd14f',
+  tags: ['flesh', 'sentient', 'greedy', 'can_own'],
+  minDistance: 5,
+  weight: 'lighter than you',
+};
 
 /**
  * The landing is a full turn's worth of tempo on top of the wind-up, which is why the whole thing
@@ -71,9 +129,19 @@ interface DoorSpec {
   room: number;
 }
 
-/** Five deliberately different pathway problems. */
-export type DungeonStyle = 'classic' | 'maze' | 'cavern' | 'hub' | 'lattice';
-export const DUNGEON_STYLES: DungeonStyle[] = ['classic', 'maze', 'cavern', 'hub', 'lattice'];
+/**
+ * Five deliberately different pathway problems, and the drill: two rooms joined twice, kept small
+ * on purpose so one rule can be felt in a handful of turns instead of a level.
+ */
+export type DungeonStyle = 'classic' | 'maze' | 'cavern' | 'hub' | 'lattice' | 'drill';
+export const DUNGEON_STYLES: DungeonStyle[] = ['classic', 'maze', 'cavern', 'hub', 'lattice', 'drill'];
+
+/**
+ * The drill is one room, two corridors and a smaller room. A continent-sized grid would leave it
+ * shrunk into the corner of the minimap, so it gets a grid that fits it.
+ */
+const gridSize = (style: DungeonStyle): [number, number] =>
+  style === 'drill' ? [44, 24] : [GRID_W, GRID_H];
 
 /** One attack for now. Postures come back when they differ in kind, not in size. */
 export const ATTACK = { cost: 100, damage: 9, label: 'Strike', verb: 'strike', verb3: 'strikes' } as const;
@@ -124,7 +192,7 @@ export class World {
   constructor(seed: number, style: DungeonStyle = 'classic') {
     this.seed = seed;
     this.style = style;
-    this.grid = new Grid(GRID_W, GRID_H);
+    this.grid = new Grid(...gridSize(style));
     this.scheduler = new Scheduler();
     this.bus = new Bus();
     this.rng = new Rng(seed);
@@ -137,7 +205,7 @@ export class World {
   reset(seed: number, style: DungeonStyle = this.style): void {
     this.seed = seed;
     this.style = style;
-    this.grid = new Grid(GRID_W, GRID_H);
+    this.grid = new Grid(...gridSize(style));
     this.scheduler = new Scheduler();
     this.bus = new Bus();
     this.rng = new Rng(seed);
@@ -177,17 +245,22 @@ export class World {
 
     this.barDoors({ x: this.player.x, y: this.player.y }, doors);
 
+    // The drill's three bodies are placed by hand, and before the braziers, so a prop never shares
+    // a tile with one and the weights stand where the drill says they stand.
+    if (this.style === 'drill') this.placeDrill();
     this.placeBraziers();
 
     // Sight first: the spawn is not allowed to stand in the light you open your eyes in.
     this.refresh();
-    this.placeBruiser();
+    if (this.style !== 'drill') this.placeBruiser();
     this.refresh();
     this.advance();
   }
 
   private generateLayout(): { rooms: Room[]; spawn: { x: number; y: number } } {
     switch (this.style) {
+      case 'drill':
+        return this.generateDrill();
       case 'maze':
         return this.generateMaze();
       case 'cavern':
@@ -205,6 +278,35 @@ export class World {
         };
       }
     }
+  }
+
+  /**
+   * The drill. One main room, two corridors, one smaller room, and no doors: nothing here is a
+   * puzzle, so the only thing left to read is what a body does when you walk into it.
+   *
+   *   +---------------+   +-----+
+   *   |               +---+     |
+   *   |      you          |     |
+   *   |               +---+     |
+   *   +---------------+   +-----+
+   *
+   * Both lanes leave the same wall and rejoin at the smaller room, so the two rooms are joined
+   * twice. Whatever stands in one corridor, the other corridor is still floor.
+   */
+  private generateDrill(): { rooms: Room[]; spawn: { x: number; y: number } } {
+    const g = this.grid;
+    g.fill(true);
+
+    const main: Room = { x: 6, y: 6, w: 15, h: 11 };
+    const small: Room = { x: 31, y: 7, w: 7, h: 9 };
+    this.carveRect(main);
+    this.carveRect(small);
+
+    // Two lanes, entering the small room high and low so neither is a dead end.
+    this.carveH(main.x + main.w, small.x - 1, 8);
+    this.carveH(main.x + main.w, small.x - 1, 14);
+
+    return { rooms: [], spawn: { x: main.x + 2, y: main.y + 5 } };
   }
 
   /** A one-cell-wide labyrinth: one forced route, a dead end at every wrong turn. */
@@ -844,8 +946,10 @@ export class World {
     }
 
     const chosen: Array<{ x: number; y: number }> = [];
+    // The drill is two rooms; any more light than this is clutter standing next to the bodies.
+    const cap = this.style === 'drill' ? 2 : 12;
     for (const s of spots) {
-      if (chosen.length >= 12) break;
+      if (chosen.length >= cap) break;
       if (s.x === this.player.x && s.y === this.player.y) continue;
       if (this.entities.some((e) => e.alive && e.x === s.x && e.y === s.y)) continue;
       // Keep doorways clear: a prop beside a leaf would read as part of it.
@@ -945,23 +1049,39 @@ export class World {
     return this.spawnBruiser(best.x, best.y);
   }
 
-  spawnBruiser(x = this.player.x + 3, y = this.player.y): Entity {
+  /** One table entry, one body: a weight class is a row, never a code path. */
+  spawnEnemy(def: EnemyDef, x: number, y: number): Entity {
     return this.spawn({
-      name: BRUISER.name,
+      name: def.name,
       x: Math.max(1, Math.min(this.grid.w - 2, x)),
       y: Math.max(1, Math.min(this.grid.h - 2, y)),
-      glyph: BRUISER.glyph,
-      color: BRUISER.color,
-      hp: BRUISER.hp,
-      speed: BRUISER.speed,
-      energy: BRUISER.energy,
-      damage: BRUISER.damage,
-      attackCost: BRUISER.cost,
-      mass: BRUISER.mass,
-      tags: [...BRUISER.tags],
+      glyph: def.glyph,
+      color: def.color,
+      hp: def.hp,
+      speed: def.speed,
+      energy: def.energy,
+      damage: def.damage,
+      attackCost: def.cost,
+      mass: def.mass,
+      tags: [...def.tags],
       faction: 'goblin',
       facing: 'w',
     });
+  }
+
+  spawnBruiser(x = this.player.x + 3, y = this.player.y): Entity {
+    return this.spawnEnemy(BRUISER, x, y);
+  }
+
+  /**
+   * The drill's cast, staged by distance so the weights arrive one at a time: the light body is in
+   * the room with you, your own weight is across it at the mouths of the corridors, and the heavy
+   * is through the far room. Each one is met where the bump into it can be read.
+   */
+  private placeDrill(): void {
+    this.spawnEnemy(RUNT, 12, 12);
+    this.spawnEnemy(THUG, 20, 9);
+    this.spawnEnemy(BRUISER, 35, 11);
   }
 
   /** Console helper: drop a fighter within a few tiles of you, for testing the tell. */
@@ -1199,6 +1319,23 @@ export class World {
   }
 
   /**
+   * Where a shove would put the body, or null when there is no floor for it to go to. The answer
+   * is a tile rather than a yes, because the caller needs both: the body moves there, and you take
+   * the tile it left. Null means the bump falls back to the strike.
+   */
+  shoveRoom(actor: Entity, body: Entity, dir: Dir = dirFromDelta(body.x - actor.x, body.y - actor.y) ?? 's'): { x: number; y: number } | null {
+    const v = DIR_VECTORS[dir];
+    const bx = body.x + v.dx;
+    const by = body.y + v.dy;
+    const room =
+      this.grid.inBounds(bx, by) &&
+      !this.grid.isWall(bx, by) &&
+      !(this.grid.isDoor(bx, by) && !this.grid.isOpenDoor(bx, by)) &&
+      !this.actorAt(bx, by);
+    return room ? { x: bx, y: by } : null;
+  }
+
+  /**
    * Two bodies, one tile. Weight decides which of you moves.
    *
    * Out-massed, you cannot shift it, so the bump becomes your strike. Equal or lighter, it steps
@@ -1211,14 +1348,7 @@ export class World {
     actor.facing = dir;
     if (actor.mass < body.mass) return this.attack(actor, body);
 
-    const v = DIR_VECTORS[dir];
-    const bx = body.x + v.dx;
-    const by = body.y + v.dy;
-    const room =
-      this.grid.inBounds(bx, by) &&
-      !this.grid.isWall(bx, by) &&
-      !(this.grid.isDoor(bx, by) && !this.grid.isOpenDoor(bx, by)) &&
-      !this.actorAt(bx, by);
+    const room = this.shoveRoom(actor, body, dir);
     if (!room) return this.attack(actor, body);
 
     if (actor.energy < 100) {
@@ -1226,6 +1356,8 @@ export class World {
       return false;
     }
 
+    const bx = room.x;
+    const by = room.y;
     const tx = body.x;
     const ty = body.y;
     body.x = bx;

@@ -2,7 +2,7 @@ import { Grid } from './grid';
 import { Scheduler, MIN_COST } from './scheduler';
 import { Bus } from './bus';
 import { Rng } from './rng';
-import { DIR_VECTORS, dirFromDelta, inFrontArc, type Dir, type Entity, type Intent } from './types';
+import { DIR_VECTORS, dirFromDelta, inFrontArc, type Dir, type Entity, type Intent, type Windup } from './types';
 
 export type Tone = 'info' | 'good' | 'bad' | 'warn' | 'debug' | 'muted';
 
@@ -36,6 +36,8 @@ export interface EnemyDef {
   minDistance: number;
   /** Said in weight terms, because that is the thing the drill is asking you to notice. */
   weight: string;
+  /** What it commits to in reach: a swing is a hit, a swap is a trade of tiles. */
+  skill?: 'swing' | 'swap';
 }
 
 /**
@@ -95,6 +97,31 @@ export const RUNT: EnemyDef = {
   tags: ['flesh', 'sentient', 'greedy', 'can_own'],
   minDistance: 5,
   weight: 'lighter than you',
+};
+
+/**
+ * The trade. It cannot get a clean hit from where it stands, so it commits to wearing your shoes
+ * instead: it takes the tile you are on and leaves you on the one it came from, facing wherever
+ * you were already facing. The promise is a tile like every other tell, but the landing is a swap
+ * — which is a flank, and also the reason a corner cannot hold it. Shove it out of reach and the
+ * trade grabs at nothing, exactly like stepping off a swing.
+ */
+export const WEAVER: EnemyDef = {
+  name: 'weaver',
+  hp: 14,
+  // 90, not 120: a creature that out-tempos you commits and lands inside one of your turns, so
+  // the beat the tell is supposed to buy you never arrives. Every tell has to be answerable.
+  speed: 90,
+  energy: 100,
+  cost: 200,
+  damage: 9,
+  mass: 1,
+  glyph: 'v',
+  color: '#b98cff',
+  tags: ['flesh', 'sentient', 'greedy', 'can_own'],
+  minDistance: 5,
+  weight: 'lighter than you',
+  skill: 'swap',
 };
 
 /**
@@ -985,6 +1012,7 @@ export class World {
     damage?: number;
     attackCost?: number;
     mass?: number;
+    skill?: 'swing' | 'swap';
     tags: string[];
     faction: Entity['faction'];
     facing?: Dir;
@@ -1003,6 +1031,7 @@ export class World {
       damage: spec.damage ?? ATTACK.damage,
       attackCost: spec.attackCost ?? ATTACK.cost,
       mass: spec.mass ?? PLAYER_MASS,
+      skill: spec.skill ?? 'swing',
       readyAt: 100,
       facing: spec.facing ?? 's',
       faction: spec.faction,
@@ -1063,6 +1092,7 @@ export class World {
       damage: def.damage,
       attackCost: def.cost,
       mass: def.mass,
+      skill: def.skill,
       tags: [...def.tags],
       faction: 'goblin',
       facing: 'w',
@@ -1081,6 +1111,8 @@ export class World {
   private placeDrill(): void {
     this.spawnEnemy(RUNT, 12, 12);
     this.spawnEnemy(THUG, 20, 9);
+    // In the north lane, where a trade of tiles costs you the whole corridor.
+    this.spawnEnemy(WEAVER, 26, 8);
     this.spawnEnemy(BRUISER, 35, 11);
   }
 
@@ -1500,9 +1532,23 @@ export class World {
     // Whatever is in the bank goes into the wind-up. Emptying it is what guarantees the beat: a
     // swing that could be paid out of a saved turn would never be answerable.
     this.spend(a, a.energy);
-    a.windup = { x: this.player.x, y: this.player.y, dir: a.facing, damage: a.damage, owed: WINDUP_LANDING };
+    // A weaver already outside your guard has nothing to gain from trading, so it hits instead.
+    const swap = a.skill === 'swap' && !this.isFlanking(a);
+    a.windup = {
+      kind: swap ? 'swap' : 'swing',
+      x: this.player.x,
+      y: this.player.y,
+      dir: a.facing,
+      damage: swap ? 0 : a.damage,
+      owed: WINDUP_LANDING,
+    };
     a.readyAt = WINDUP_LANDING;
-    this.logLine(`${this.The(a)} draws back — ${a.damage} on that tile.`, 'warn');
+    this.logLine(
+      swap
+        ? `${this.The(a)} narrows — it means to trade places with you.`
+        : `${this.The(a)} draws back — ${a.damage} on that tile.`,
+      'warn',
+    );
     this.bus.emit('waited', a);
     this.settle();
   }
@@ -1517,12 +1563,53 @@ export class World {
     a.facing = w.dir;
 
     const victim = this.actorAt(w.x, w.y);
+    if (w.kind === 'swap') return this.resolveSwap(a, w, victim);
     if (victim && victim.alive && victim.faction !== a.faction) {
       this.bus.emit('attack', a, victim, { base: w.damage, verb: 'hammers' });
     } else {
       this.logLine(`${this.The(a)} swings at the ground where you stood.`);
       this.bus.emit('swing-missed', a, undefined, { x: w.x, y: w.y });
     }
+    this.settle();
+  }
+
+  /** True when it is already outside your front arc: trading would only walk it back into it. */
+  private isFlanking(a: Entity): boolean {
+    const from = dirFromDelta(a.x - this.player.x, a.y - this.player.y);
+    return from !== null && !inFrontArc(this.player.facing, from);
+  }
+
+  /**
+   * The trade landing. Both tiles are occupied by definition, so this asks the map for nothing:
+   * it takes the tile it promised and leaves its victim on the tile it came from. Its facing turns
+   * to follow, which is why your back is to it — and why the swing after this one is a flank.
+   *
+   * A body no longer standing beside the promised tile cannot make the trade at all, so a shove or
+   * a step away answers it exactly like stepping off a swing.
+   */
+  private resolveSwap(a: Entity, w: Windup, victim: Entity | null): void {
+    if (!victim || !victim.alive || victim === a || victim.faction === a.faction || cheb(a, w) > 1) {
+      this.logLine(`${this.The(a)} grabs at the ground where you stood.`);
+      this.bus.emit('swing-missed', a, undefined, { x: w.x, y: w.y });
+      this.settle();
+      return;
+    }
+
+    const from = { x: a.x, y: a.y };
+    const to = { x: victim.x, y: victim.y };
+    a.x = to.x;
+    a.y = to.y;
+    victim.x = from.x;
+    victim.y = from.y;
+    a.facing = dirFromDelta(from.x - to.x, from.y - to.y) ?? a.facing;
+    this.shake = Math.min(1.2, this.shake + 0.3);
+    this.logLine(
+      victim === this.player
+        ? `${this.The(a)} trades places with you — your back is to it.`
+        : `${this.The(a)} trades places with the ${victim.name}.`,
+      'warn',
+    );
+    this.bus.emit('swapped', a, victim, { x: a.x, y: a.y });
     this.settle();
   }
 
@@ -1589,7 +1676,9 @@ export class World {
     // A committed swing is a promise about a tile, and it stays on the board even if you break
     // sight of it: a tell you can lose is not a tell.
     if (e.windup) {
-      return { type: 'attack', x: e.windup.x, y: e.windup.y, damage: e.windup.damage };
+      return e.windup.kind === 'swap'
+        ? { type: 'swap', x: e.windup.x, y: e.windup.y }
+        : { type: 'attack', x: e.windup.x, y: e.windup.y, damage: e.windup.damage };
     }
     if (e.perception === 'engaged') {
       if (cheb(e, this.player) <= 1) {
@@ -1724,18 +1813,19 @@ export class World {
    */
   counterOf(
     target: Entity,
-  ): { damage: number; cost: number; committed: boolean; aim: { x: number; y: number } | null } | null {
+  ): { damage: number; cost: number; committed: boolean; swap: boolean; aim: { x: number; y: number } | null } | null {
     if (!target.alive || target.faction === 'player') return null;
     if (target.windup) {
       return {
         damage: target.windup.damage,
         cost: target.windup.owed,
         committed: true,
+        swap: target.windup.kind === 'swap',
         aim: { x: target.windup.x, y: target.windup.y },
       };
     }
     if (cheb(target, this.player) > 1) return null;
-    return { damage: target.damage, cost: target.attackCost, committed: false, aim: null };
+    return { damage: target.damage, cost: target.attackCost, committed: false, swap: false, aim: null };
   }
 
   // ---------------------------------------------------------------- log

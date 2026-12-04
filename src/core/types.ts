@@ -38,6 +38,8 @@ export function inFrontArc(facing: Dir, from: Dir): boolean {
 
 export type Intent =
   | { type: 'attack'; x: number; y: number; damage: number }
+  /** A trade promised to a tile: the price is your position, not your vitality. */
+  | { type: 'swap'; x: number; y: number }
   | { type: 'move'; x: number; y: number }
   | { type: 'wait'; x: number; y: number };
 
@@ -46,6 +48,8 @@ export type Intent =
  * turn. The tile is captured at commit and never follows you — that gap is the whole fight.
  */
 export interface Windup {
+  /** 'swing' hits the tile; 'swap' trades places with whoever is standing on it. */
+  kind: 'swing' | 'swap';
   x: number;
   y: number;
   dir: Dir;
@@ -71,6 +75,8 @@ export interface Entity {
   damage: number;
   /** Tempo its attack costs, which for a banked swing is more than one turn. */
   attackCost: number;
+  /** What it commits to once it has you in reach: a promised hit, or a trade of tiles. */
+  skill: 'swing' | 'swap';
   /**
    * Weight class: 1 light, 2 medium, 3 heavy. Only decides who shifts whom when two bodies want
    * the same tile — it is a comparison between two things, never a stat with its own effects.

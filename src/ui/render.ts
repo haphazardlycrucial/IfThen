@@ -535,6 +535,9 @@ export class Renderer {
 
       if (e.intent.type === 'attack') {
         this.badge(tx, ty - ts * 0.42, `${e.intent.damage}`, '#ff6b5d');
+      } else if (e.intent.type === 'swap') {
+        // No number on a trade: what it takes is the tile, so that is all the badge can say.
+        this.badge(tx, ty - ts * 0.42, '⇄', '#b98cff');
       }
     }
 

@@ -137,14 +137,20 @@ function renderPreview(): string {
       if (preview.flanked) rows.push(`<div class="line good">outside its guard: +${preview.bonus}</div>`);
       if (target.windup)
         rows.push(
-          `<div class="line hit">committed — ${target.windup.damage} lands on ${target.windup.x}, ${target.windup.y} next turn</div>`,
+          `<div class="line hit">committed — ${
+            target.windup.kind === 'swap'
+              ? 'it will trade places with you next turn'
+              : `${target.windup.damage} lands on ${target.windup.x}, ${target.windup.y} next turn`
+          }</div>`,
         );
       rows.push(
         `<div class="line">it is <b>${target.perception}</b>${target.perception === 'unaware' ? ' — it has not seen you' : ''}</div>`,
       );
       if (counter)
         rows.push(
-          `<div class="line">it answers with <span class="hit">${counter.damage}</span> for ${counter.cost} tempo` +
+          (counter.swap
+            ? `<div class="line">it answers with a <span class="hit">trade of tiles</span> for ${counter.cost} tempo`
+            : `<div class="line">it answers with <span class="hit">${counter.damage}</span> for ${counter.cost} tempo`) +
             `${counter.committed ? ' — already promised to that tile' : ''}</div>`,
         );
       else rows.push(`<div class="line">out of its reach right now</div>`);
@@ -608,7 +614,7 @@ function frame(): void {
   requestAnimationFrame(frame);
 }
 
-world.logLine('Two rooms, two lanes, three of them: one heavier, one your weight, one lighter.', 'muted');
+world.logLine('Two rooms, two lanes: a runt, a thug, a goblin — and a weaver that trades places with you.', 'muted');
 out('bump = weight rule · shift+dir or click = strike · help for the console', 'muted');
 syncUI();
 requestAnimationFrame(frame);

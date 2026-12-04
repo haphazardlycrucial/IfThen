@@ -4,6 +4,8 @@ import type { World } from '../core/world';
 
 export interface ViewState {
   hover: { x: number; y: number } | null;
+  /** The tile picked by clicking. Drawn in a warmer colour than the hover ring, and it stays. */
+  select: { x: number; y: number } | null;
 }
 
 const FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
@@ -482,17 +484,32 @@ export class Renderer {
   }
 
   private drawHover(world: World, view: ViewState): void {
-    if (!view.hover) return;
+    if (view.hover) {
+      this.tileRing(world, view.hover, 'rgba(200, 226, 255, 0.14)', 'rgba(224, 240, 255, 0.8)', 1.5);
+    }
+    if (view.select) {
+      this.tileRing(world, view.select, 'rgba(255, 206, 128, 0.12)', 'rgba(255, 206, 128, 0.95)', 2);
+    }
+  }
+
+  /** One tile squared off, if you know the floor under it. */
+  private tileRing(
+    world: World,
+    at: { x: number; y: number },
+    fill: string,
+    stroke: string,
+    width: number,
+  ): void {
     const { ctx, ts } = this;
-    const { x, y } = view.hover;
+    const { x, y } = at;
     if (x < 0 || y < 0 || x >= world.grid.w || y >= world.grid.h) return;
     if (!world.grid.isVisible(x, y)) return;
     const px = x * ts;
     const py = y * ts;
-    ctx.fillStyle = 'rgba(200, 226, 255, 0.14)';
+    ctx.fillStyle = fill;
     ctx.fillRect(px, py, ts, ts);
-    ctx.strokeStyle = 'rgba(224, 240, 255, 0.8)';
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = width;
     ctx.strokeRect(px + 1, py + 1, ts - 2, ts - 2);
   }
 

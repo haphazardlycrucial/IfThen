@@ -35,6 +35,11 @@ const startSeed =
 // `style classic` in the console rolls the real dungeon again.
 const world = new World(startSeed, 'drill');
 let hover: { x: number; y: number } | null = null;
+/**
+ * What you clicked to read. Unlike the hover ring this stays put after the mouse leaves, and an
+ * actor is remembered by id, so the panel keeps describing it while it walks around.
+ */
+let selection: { x: number; y: number; id: number | null } | null = null;
 
 // ---------------------------------------------------------------- persistence
 
@@ -195,27 +200,34 @@ function renderPreview(): string {
     );
   }
 
-  if (hover) {
-    const target = world.actorAt(hover.x, hover.y);
-    if (target && target.faction !== 'player') {
+  const sel = selectionAt();
+  if (sel) {
+    const target = sel.actor;
+    if (sel.dead) {
+      return h + `<div class="line">The ${sel.name} is dead.</div>` + '<div class="line">Click it again to let it go.</div>';
+    }
+    if (target) {
       const preview = world.previewAttack(p, target);
       const counter = world.counterOf(target);
       const rows: string[] = [];
       const room = world.shoveRoom(p, target);
       const heavier = target.mass > p.mass;
+      const gap = Math.max(Math.abs(target.x - p.x), Math.abs(target.y - p.y));
       rows.push(
         `<div class="line"><b>${target.name}</b> — ${
           heavier ? 'heavier than you' : target.mass < p.mass ? 'lighter than you' : 'the same weight as you'
         }, ${target.hp} of ${target.maxHp} left.</div>`,
       );
       rows.push(
-        `<div class="line">${
-          heavier
-            ? 'Walking into it is a strike, not a step.'
-            : room
-              ? 'Walking into it shoves it a tile back and you take its place.'
-              : 'No floor behind it, so walking into it is a strike.'
-        }</div>`,
+        gap > 1
+          ? `<div class="line">${gap} tiles away. Everything below is what happens once you are next to it.</div>`
+          : `<div class="line">${
+              heavier
+                ? 'Walking into it is a strike, not a step.'
+                : room
+                  ? 'Walking into it shoves it a tile back and you take its place.'
+                  : 'No floor behind it, so walking into it is a strike.'
+            }</div>`,
       );
       const hits = Math.max(1, Math.ceil(target.hp / preview.total));
       rows.push(
@@ -265,14 +277,14 @@ function renderPreview(): string {
       return h + rows.join('');
     }
 
-    const dx = hover.x - p.x;
-    const dy = hover.y - p.y;
+    const dx = sel.x - p.x;
+    const dy = sel.y - p.y;
     const g = world.grid;
     if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) {
-      if (g.isWall(hover.x, hover.y)) return h + '<div class="line">Solid rock. Nothing here to do.</div>';
-      if (g.isDoor(hover.x, hover.y)) {
-        const shut = !g.isOpenDoor(hover.x, hover.y);
-        const barred = g.isBarredDoor(hover.x, hover.y);
+      if (g.isWall(sel.x, sel.y)) return h + '<div class="line">Solid rock. Nothing here to do.</div>';
+      if (g.isDoor(sel.x, sel.y)) {
+        const shut = !g.isOpenDoor(sel.x, sel.y);
+        const barred = g.isBarredDoor(sel.x, sel.y);
         return (
           h +
           `<div class="line">A <b>${barred ? 'barred' : shut ? 'shut' : 'open'}</b> door.</div>` +
@@ -299,10 +311,35 @@ function renderPreview(): string {
 
   return (
     h +
-    '<div class="line">Hover any tile to see what it costs and who is on it.</div>' +
+    '<div class="line">Click a tile to read it. It stays put until you click it again or click another.</div>' +
     '<div class="line">Walking into a body is the weight rule: heavier is a strike, lighter is a shove.</div>' +
-    '<div class="line"><kbd>shift</kbd>+direction, or a click, strikes without walking.</div>'
+    '<div class="line"><kbd>shift</kbd>+direction strikes without walking.</div>'
   );
+}
+
+interface Picked {
+  x: number;
+  y: number;
+  actor: Entity | null;
+  dead: boolean;
+  name: string;
+}
+
+/** Where the click selection points right now. A picked actor is followed by id, so it stays picked. */
+function selectionAt(): Picked | null {
+  if (!selection) return null;
+  const id = selection.id;
+  const tracked = id === null ? undefined : world.entities.find((e) => e.id === id);
+  const x = tracked ? tracked.x : selection.x;
+  const y = tracked ? tracked.y : selection.y;
+  const here = world.actorAt(x, y);
+  return {
+    x,
+    y,
+    actor: here && here.faction !== 'player' ? here : null,
+    dead: Boolean(tracked && !tracked.alive),
+    name: tracked ? tracked.name : 'body',
+  };
 }
 
 /** What a creature is doing, in words rather than a state name. */
@@ -610,37 +647,35 @@ window.addEventListener('keydown', (ev) => {
     }
     world.reset(1000 + Math.floor(Math.random() * 900000));
     hover = null;
+    selection = null;
     syncUI();
     saveNow();
   }
 });
 
+// The mouse only aims: the ring shows where it is, and nothing on the board moves until you
+// press a key. One tile of aiming error used to be a turn spent in the wrong direction.
 el.canvas.addEventListener('mousemove', (ev) => {
-  const t = renderer.tileAt(ev.clientX, ev.clientY);
-  const changed = !hover || hover.x !== t.x || hover.y !== t.y;
-  hover = t;
-  if (changed) syncUI();
+  hover = renderer.tileAt(ev.clientX, ev.clientY);
 });
 
 el.canvas.addEventListener('mouseleave', () => {
   hover = null;
-  syncUI();
 });
 
-// The mouse reads the board (on hover) and hits a body you clicked on. It never walks you
-// anywhere: one tile of aiming error used to be a turn spent in the wrong direction.
+// A click picks a tile to read, and the panel holds it while the mouse wanders off. Clicking the
+// same tile lets it go; clicking a body keeps reading that body even after it walks.
 el.canvas.addEventListener('click', (ev) => {
-  if (!world.canPlayerAct()) return;
   const t = renderer.tileAt(ev.clientX, ev.clientY);
-  const target = world.actorAt(t.x, t.y);
-  if (target && target.faction !== 'player') {
-    // Clicking a body means hit it. Walking into one is the weight rule, and that is the keys' job.
-    if (Math.max(Math.abs(target.x - world.player.x), Math.abs(target.y - world.player.y)) <= 1) {
-      if (world.attack(world.player, target)) afterPlayerAction();
-      else syncUI();
-      return;
-    }
+  if (t.x < 0 || t.y < 0 || t.x >= world.grid.w || t.y >= world.grid.h) return;
+  if (selection && selection.x === t.x && selection.y === t.y) {
+    selection = null;
+    syncUI();
+    return;
   }
+  const actor = world.actorAt(t.x, t.y);
+  selection = { x: t.x, y: t.y, id: actor ? actor.id : null };
+  syncUI();
 });
 
 // ------------------------------------------------------------------ debug console
@@ -728,6 +763,7 @@ function runCommand(raw: string): void {
       }
       world.reset(world.seed, name);
       hover = null;
+      selection = null;
       syncUI();
       out(`dungeon style → ${name}`);
       break;
@@ -825,6 +861,7 @@ function runCommand(raw: string): void {
       const s = Number(a[0]);
       world.reset(Number.isFinite(s) && s > 0 ? Math.floor(s) : 1000 + Math.floor(Math.random() * 900000));
       hover = null;
+      selection = null;
       out(`room reseeded: ${world.seed}`);
       break;
     }
@@ -858,7 +895,8 @@ el.cmd.addEventListener('keydown', (ev) => {
 function frame(): void {
   world.shake *= 0.86;
   for (const e of world.entities) if (e.flash > 0) e.flash = Math.max(0, e.flash - 0.09);
-  renderer.draw(world, { hover });
+  const picked = selectionAt();
+  renderer.draw(world, { hover, select: picked ? { x: picked.x, y: picked.y } : null });
   requestAnimationFrame(frame);
 }
 

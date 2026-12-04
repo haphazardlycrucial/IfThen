@@ -85,7 +85,10 @@ function syncUI(): void {
   const stamp = String(lines[lines.length - 1]?.id ?? 0);
   if (logBox.childElementCount !== lines.length || logBox.dataset.stamp !== stamp) {
     logBox.dataset.stamp = stamp;
-    logBox.innerHTML = lines.map((l) => `<div class="${l.tone}">${escapeHtml(l.text)}</div>`).join('');
+    // The number is the line's own count, so a gap means a line that has scrolled off the list.
+    logBox.innerHTML = lines
+      .map((l) => `<div class="${l.tone}"><i>${l.id}</i>${escapeHtml(l.text)}</div>`)
+      .join('');
     logBox.scrollTop = logBox.scrollHeight;
   }
 

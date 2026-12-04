@@ -168,6 +168,16 @@ aside {
   scrollbar-width: thin;
 }
 #loglines div { margin-bottom: 2px; color: #9fb1c4; }
+/* Order, not content: the number stays dim whatever tone the line has. */
+#loglines div i {
+  display: inline-block;
+  min-width: 2.4em;
+  margin-right: 7px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: #3b4b5c;
+}
 #loglines .good { color: var(--mint); }
 #loglines .bad { color: var(--red); }
 #loglines .warn { color: var(--amber); }

@@ -195,7 +195,7 @@ function renderPreview(): string {
   if (!world.canAttack()) {
     return (
       h +
-      `<div class="line">Acting costs <b>${ATTACK.cost}</b> tempo and you have <b>${Math.floor(p.energy)}</b>.</div>` +
+      `<div class="line">An action costs <b>${ATTACK.cost}</b> tempo, and you have <b>${Math.floor(p.energy)}</b> banked.</div>` +
       `<div class="line">Hold <kbd>space</kbd> to bank 50 and let the room take a beat without you.</div>`
     );
   }
@@ -213,43 +213,58 @@ function renderPreview(): string {
       const room = world.shoveRoom(p, target);
       const heavier = target.mass > p.mass;
       const gap = Math.max(Math.abs(target.x - p.x), Math.abs(target.y - p.y));
+      // Names, not pronouns: "it" stops meaning anything the moment two bodies are involved.
+      const who = `the ${target.name}`;
+      const Who = `The ${target.name}`;
+      const vitality =
+        target.hp >= target.maxHp
+          ? `all <b>${target.maxHp}</b> vitality left`
+          : `<b>${target.hp}</b> of ${target.maxHp} vitality left`;
       rows.push(
-        `<div class="line"><b>${target.name}</b> — ${
-          heavier ? 'heavier than you' : target.mass < p.mass ? 'lighter than you' : 'the same weight as you'
-        }, ${target.hp} of ${target.maxHp} left.</div>`,
+        `<div class="line">${Who} ${
+          heavier ? 'is heavier than you' : target.mass < p.mass ? 'is lighter than you' : 'weighs the same as you'
+        }, with ${vitality}.</div>`,
       );
       rows.push(
-        gap > 1
-          ? `<div class="line">${gap} tiles away. Everything below is what happens once you are next to it.</div>`
-          : `<div class="line">${
-              heavier
-                ? 'Walking into it is a strike, not a step.'
-                : room
-                  ? 'Walking into it shoves it a tile back and you take its place.'
-                  : 'No floor behind it, so walking into it is a strike.'
-            }</div>`,
+        `<div class="line">${
+          gap > 1
+            ? `${Who} is <b>${gap}</b> tiles away, so everything below applies once you are next to ${who}.`
+            : heavier
+              ? `Walking into ${who} is a strike, not a step.`
+              : room
+                ? `Walking into ${who} shoves it back a tile, and you take the tile it left.`
+                : `There is no floor behind ${who}, so walking into it is a strike.`
+        }</div>`,
       );
-      const hits = Math.max(1, Math.ceil(target.hp / preview.total));
+      // Flanking is a direction, so it only means anything at arm's length. At range the honest
+      // number is the plain swing, not a bonus you cannot be getting from there.
+      const flanked = gap <= 1 && preview.flanked;
+      const dmg = flanked ? preview.total : preview.base;
+      const hpLeft = Math.max(0, target.hp - dmg);
+      const moreHits = Math.max(1, Math.ceil(hpLeft / dmg));
       rows.push(
-        `<div class="line">Your strike lands <b>${preview.total}</b>${preview.flanked ? ', from behind its guard' : ''}. ` +
-          (preview.kill
-            ? `It has ${target.hp} left, so that kills it.`
-            : `It has ${target.hp} left, so it would be on ${preview.targetHpAfter}. ` +
-              (hits === 2 ? 'One more like that kills it.' : `${hits - 1} more like that kill it.`)) +
-          '</div>',
+        `<div class="line">You hit for <b>${dmg}</b> damage against ${who}${
+          flanked ? `, <b>${preview.bonus}</b> more than usual for striking past its guard` : ''
+        }. ` +
+          `${Who} has <b>${target.hp}</b> left. ` +
+          (hpLeft === 0
+            ? 'That hit kills it.</div>'
+            : `On hit, ${who} would have <b>${hpLeft}</b> left. ${Who} will die in <b>${moreHits}</b> more hit${
+                moreHits === 1 ? '' : 's'
+              }.</div>`),
       );
       if (target.windup) {
         const onYou = target.windup.x === p.x && target.windup.y === p.y;
         rows.push(
           `<div class="line hit">${
             target.windup.kind === 'swap'
-              ? 'It has already committed to trading tiles with you.'
-              : `It is already mid-swing: <b>${target.windup.damage}</b> damage at ${onYou ? 'your tile' : 'the tile you left'}.`
-          } All of that happens on its next turn.</div>`,
+              ? `${Who} has already committed to trading tiles with you, and that happens on its next turn.`
+              : `${Who} has already started a swing at ${onYou ? 'your tile' : 'the tile you left'}. It lands for <b>${target.windup.damage}</b> damage on its next turn.`
+          }</div>`,
         );
         if (!onYou) {
           rows.push(
-            '<div class="line good">You are off that tile now, so it comes to nothing unless you step back onto it.</div>',
+            '<div class="line good">You are no longer on that tile, so the swing will miss unless you step back onto it.</div>',
           );
         }
       }
@@ -259,19 +274,21 @@ function renderPreview(): string {
         rows.push(
           `<div class="line hit">${
             target.skill === 'swap'
-              ? 'Standing next to it, it trades tiles with you instead of hitting.'
-              : `Standing next to it, it hits you for <b>${counter.damage}</b>.${
+              ? `If you are beside ${who} when it acts, it will trade tiles with you instead of hitting.`
+              : `If you are beside ${who} when it acts, it will hit you for <b>${counter.damage}</b> damage.${
                   counter.damage >= p.hp ? ' <span class="kill">That is enough to kill you.</span>' : ''
                 }`
           }</div>`,
         );
       } else if (!counter) {
-        rows.push(`<div class="line">It cannot reach you from where it stands.</div>`);
+        rows.push(`<div class="line">${Who} cannot reach you from where it stands.</div>`);
       }
       const left = Math.max(0, Math.floor(p.energy - preview.cost));
       rows.push(
-        `<div class="line">That costs ${preview.cost} tempo, leaving you <b>${left}</b>.${
-          left < ATTACK.cost ? ' The room moves before you act again.' : ' You would have another action in hand.'
+        `<div class="line">A strike costs <b>${preview.cost}</b> tempo, which would leave you with <b>${left}</b>.${
+          left < ATTACK.cost
+            ? ' That is less than an action, so the room acts before your next one.'
+            : ' You would still have enough to act again straight away.'
         }</div>`,
       );
       return h + rows.join('');
@@ -281,39 +298,39 @@ function renderPreview(): string {
     const dy = sel.y - p.y;
     const g = world.grid;
     if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) {
-      if (g.isWall(sel.x, sel.y)) return h + '<div class="line">Solid rock. Nothing here to do.</div>';
+      if (g.isWall(sel.x, sel.y)) return h + '<div class="line">This tile is solid rock, so there is nothing to do with it.</div>';
       if (g.isDoor(sel.x, sel.y)) {
         const shut = !g.isOpenDoor(sel.x, sel.y);
         const barred = g.isBarredDoor(sel.x, sel.y);
         return (
           h +
-          `<div class="line">A <b>${barred ? 'barred' : shut ? 'shut' : 'open'}</b> door.</div>` +
+          `<div class="line">This is a <b>${barred ? 'barred' : shut ? 'shut' : 'open'}</b> door.</div>` +
           `<div class="line">${
             barred
-              ? 'The bar is on the far side, so you cannot lift it from here.'
-              : `<kbd>F</kbd> ${shut ? 'opens' : 'closes'} it for 100 tempo and moves nothing.`
+              ? 'The bar is on the far side of it, so you cannot lift it from here.'
+              : `Pressing <kbd>F</kbd> will ${shut ? 'open' : 'close'} it for 100 tempo, and will not move you.`
           }</div>`
         );
       }
       const left = Math.max(0, Math.floor(p.energy - 100));
       return (
         h +
-        `<div class="line">Empty floor. A step costs <b>100</b>, leaving <b>${left}</b>.</div>` +
+        `<div class="line">This tile is empty floor. Stepping onto it costs <b>100</b> tempo, which would leave you with <b>${left}</b>.</div>` +
         `<div class="line">${
           left >= ATTACK.cost
-            ? 'You would still have a turn in hand.'
-            : `That leaves you under the price of an action, so the room moves until you are back to ${ATTACK.cost}.`
+            ? 'You would still have enough tempo to act again straight away.'
+            : 'That is less than an action, so the room acts before your next one.'
         }</div>`
       );
     }
-    return h + `<div class="line">${Math.max(Math.abs(dx), Math.abs(dy))} tiles away — out of reach this turn.</div>`;
+    return h + `<div class="line">That tile is <b>${Math.max(Math.abs(dx), Math.abs(dy))}</b> tiles away, so it is out of reach this turn.</div>`;
   }
 
   return (
     h +
-    '<div class="line">Click a tile to read it. It stays put until you click it again or click another.</div>' +
+    '<div class="line">Click a tile to read it, and this panel will keep reading it until you click again.</div>' +
     '<div class="line">Walking into a body is the weight rule: heavier is a strike, lighter is a shove.</div>' +
-    '<div class="line"><kbd>shift</kbd>+direction strikes without walking.</div>'
+    '<div class="line"><kbd>shift</kbd> and a direction strikes without walking.</div>'
   );
 }
 
@@ -344,15 +361,16 @@ function selectionAt(): Picked | null {
 
 /** What a creature is doing, in words rather than a state name. */
 function seenLine(t: Entity): string {
+  const who = `The ${t.name}`;
   switch (t.perception) {
     case 'unaware':
-      return 'It has not noticed you.';
+      return `${who} has not noticed you.`;
     case 'suspicious':
-      return 'It is looking around, but not for you.';
+      return `${who} is looking around, but not for you.`;
     case 'tracking':
-      return 'It is following your trail to where it last saw you.';
+      return `${who} is following your trail, back to where it last saw you.`;
     default:
-      return 'It is watching you.';
+      return `${who} is watching you.`;
   }
 }
 

@@ -19,7 +19,7 @@ export class Grid {
   private doorAxis: Uint8Array;
   /** 0 = closed, 1 = open, 2 = locked. */
   private doorState: Uint8Array;
-  /** Unit vector from a barred door toward the side it can be worked from. */
+  /** Unit vector from a door toward the room it serves, and the side its bar can be worked from. */
   private doorInsideX: Int8Array;
   private doorInsideY: Int8Array;
   visible: Uint8Array;
@@ -61,13 +61,27 @@ export class Grid {
 
   // ------------------------------------------------------------------ doors
 
-  setDoor(x: number, y: number, axis: DoorAxis): void {
+  /**
+   * `insideX, insideY` is the unit vector toward the room the door serves. The leaf hangs on the
+   * room's side of its tile, so its face sits in the wall line rather than sunk in the gap.
+   */
+  setDoor(x: number, y: number, axis: DoorAxis, insideX = 0, insideY = 0): void {
     if (!this.inBounds(x, y)) return;
     const i = this.idx(x, y);
     this.doorAxis[i] = axis === 'ns' ? DOOR_NS : DOOR_EW;
     this.doorState[i] = 0;
-    this.doorInsideX[i] = 0;
-    this.doorInsideY[i] = 0;
+    this.doorInsideX[i] = insideX;
+    this.doorInsideY[i] = insideY;
+  }
+
+  /** Which side of the leaf the room is on, as a unit vector. Null when it was never recorded. */
+  doorInside(x: number, y: number): { x: number; y: number } | null {
+    if (!this.isDoor(x, y)) return null;
+    const i = this.idx(x, y);
+    const dx = this.doorInsideX[i];
+    const dy = this.doorInsideY[i];
+    if (dx === 0 && dy === 0) return null;
+    return { x: dx, y: dy };
   }
 
   /**
@@ -119,10 +133,15 @@ export class Grid {
   /** Swings the leaf. Whether you are allowed to is the world's call, not the grid's. */
   openDoorAt(x: number, y: number): boolean {
     if (!this.isDoor(x, y) || this.isOpenDoor(x, y)) return false;
-    const i = this.idx(x, y);
-    this.doorState[i] = 1;
-    this.doorInsideX[i] = 0;
-    this.doorInsideY[i] = 0;
+    // The inside vector stays: the leaf still hangs on the room's side of the threshold.
+    this.doorState[this.idx(x, y)] = 1;
+    return true;
+  }
+
+  /** Swings the leaf shut. A shut door is solid and opaque again from that moment. */
+  closeDoorAt(x: number, y: number): boolean {
+    if (!this.isOpenDoor(x, y)) return false;
+    this.doorState[this.idx(x, y)] = 0;
     return true;
   }
 

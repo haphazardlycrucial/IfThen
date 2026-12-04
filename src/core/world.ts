@@ -501,8 +501,8 @@ export class World {
       );
 
     const put = (m: Mouth): void => {
-      // The passage runs along (ax, ay); the leaf lies across it.
-      g.setDoor(m.x, m.y, m.ay !== 0 ? 'ns' : 'ew');
+      // The passage runs along (ax, ay); the leaf lies across it, on the room's side of it.
+      g.setDoor(m.x, m.y, m.ay !== 0 ? 'ns' : 'ew', m.ax, m.ay);
       placedDoors.push({ x: m.x, y: m.y, ax: m.ax, ay: m.ay });
       doorCount.set(m.room, (doorCount.get(m.room) ?? 0) + 1);
     };
@@ -991,42 +991,79 @@ export class World {
   }
 
   /**
-   * Work a door without walking into it: the one you face first, otherwise any you are standing
-   * beside. Same beat as a step, and nothing moves — you get to see what it opens onto before
-   * committing your body to the threshold.
+   * The door you would work: one you are standing beside, never one across a corner. The front
+   * tile of a diagonal facing is diagonal, and at a double door that is the other leaf — which
+   * is how pressing F beside one leaf used to work its partner. With two leaves in reach, the
+   * one in front of you wins, so the leaf you are looking at is the leaf that moves.
    */
-  openAdjacent(): boolean {
-    if (!this.canPlayerAct()) return false;
+  private doorToWork(): { x: number; y: number } | null {
     const p = this.player;
     const v = DIR_VECTORS[p.facing];
-    const front = { x: p.x + v.dx, y: p.y + v.dy };
-    const order = [front];
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as Array<[number, number]>) {
-      const t = { x: p.x + dx, y: p.y + dy };
-      if (t.x === front.x && t.y === front.y) continue;
-      order.push(t);
-    }
+    const cardinals: Dir[] = ['n', 'e', 's', 'w'];
+    const ahead = cardinals.filter((d) => {
+      const n = DIR_VECTORS[d];
+      return n.dx * v.dx + n.dy * v.dy > 0;
+    });
 
-    for (const t of order) {
-      if (!this.grid.isDoor(t.x, t.y) || this.grid.isOpenDoor(t.x, t.y)) continue;
-      const barred = this.grid.isBarredDoor(t.x, t.y);
-      if (!this.canWorkDoor(p, t.x, t.y)) {
-        this.logOnce('The door is barred from the far side.');
-        return false;
-      }
-      if (p.energy < 100) {
-        this.logLine('Not enough tempo to open the door (100).', 'muted');
-        return false;
-      }
-      if (!this.grid.openDoorAt(t.x, t.y)) return false;
-      this.spend(p, 100);
-      this.logLine(barred ? 'You lift the bar. The door swings open.' : 'You open the door.', 'muted');
-      this.settle();
-      return true;
+    for (const d of [...ahead, ...cardinals.filter((c) => !ahead.includes(c))]) {
+      const n = DIR_VECTORS[d];
+      const x = p.x + n.dx;
+      const y = p.y + n.dy;
+      if (this.grid.isDoor(x, y)) return { x, y };
     }
+    return null;
+  }
 
-    this.logOnce('Nothing to open here.');
-    return false;
+  /**
+   * Work a door without walking into it: an open one swings shut, a shut one opens (lifting its
+   * bar, if you are on the side the bar is on). Same beat as a step, and nothing moves — you get
+   * to see the threshold before committing your body to it.
+   */
+  workDoor(): boolean {
+    if (!this.canPlayerAct()) return false;
+    const target = this.doorToWork();
+    if (!target) {
+      this.logOnce('Nothing to work here.');
+      return false;
+    }
+    return this.grid.isOpenDoor(target.x, target.y)
+      ? this.closeDoor(target.x, target.y)
+      : this.openDoor(target.x, target.y);
+  }
+
+  private closeDoor(x: number, y: number): boolean {
+    const p = this.player;
+    if (this.actorAt(x, y)) {
+      this.logOnce('Something is standing in the doorway.');
+      return false;
+    }
+    if (p.energy < 100) {
+      this.logLine('Not enough tempo to close the door (100).', 'muted');
+      return false;
+    }
+    if (!this.grid.closeDoorAt(x, y)) return false;
+    this.spend(p, 100);
+    this.logLine('You pull the door shut.', 'muted');
+    this.settle();
+    return true;
+  }
+
+  private openDoor(x: number, y: number): boolean {
+    const p = this.player;
+    const barred = this.grid.isBarredDoor(x, y);
+    if (!this.canWorkDoor(p, x, y)) {
+      this.logOnce('The door is barred from the far side.');
+      return false;
+    }
+    if (p.energy < 100) {
+      this.logLine('Not enough tempo to open the door (100).', 'muted');
+      return false;
+    }
+    if (!this.grid.openDoorAt(x, y)) return false;
+    this.spend(p, 100);
+    this.logLine(barred ? 'You lift the bar. The door swings open.' : 'You open the door.', 'muted');
+    this.settle();
+    return true;
   }
 
   attack(attacker: Entity, target: Entity): boolean {

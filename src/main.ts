@@ -309,7 +309,7 @@ window.addEventListener('keydown', (ev) => {
   // F, not E: E is north-east in the eight-way movement layout.
   if (ev.key === 'f' || ev.key === 'F') {
     ev.preventDefault();
-    if (world.openAdjacent()) afterPlayerAction();
+    if (world.workDoor()) afterPlayerAction();
     else syncUI();
     return;
   }
@@ -383,7 +383,7 @@ const HELP = [
   'spawn [n] · kill · heal · god · reveal',
   'tp <x> <y> · energy <n> · speed <pct>',
   'tag <self|nearest> add|remove <tag>',
-  'reset [seed] · explore · stop · open',
+  'reset [seed] · explore · stop · door',
   'style classic|maze|cavern|hub|lattice',
 ];
 
@@ -428,8 +428,8 @@ function runCommand(raw: string): void {
     case 'stop':
       stopAuto('Auto-explore stopped.');
       break;
-    case 'open':
-      if (world.openAdjacent()) afterPlayerAction();
+    case 'door':
+      if (world.workDoor()) afterPlayerAction();
       break;
     case 'style': {
       const name = (a[0] ?? '').toLowerCase() as DungeonStyle;

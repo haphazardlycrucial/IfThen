@@ -28,6 +28,14 @@ const smoothstep = (edge0: number, edge1: number, x: number): number => {
   return t * t * (3 - 2 * t);
 };
 
+/**
+ * Where a door leaf hangs along its passage: on the room-side edge of the tile, so its face sits
+ * in the wall line instead of a slab sunk in the middle of the gap. Centred when the side is
+ * unknown.
+ */
+const seatLeaf = (origin: number, tile: number, thick: number, side: number): number =>
+  side > 0 ? origin + tile - thick : side < 0 ? origin : origin + (tile - thick) / 2;
+
 const KNOWN_VISIBLE = 1;
 const KNOWN_MEMORY = 0.7;
 /** Fraction of a tile's occlusion sampled per light ray, for a soft penumbra. */
@@ -342,8 +350,9 @@ export class Renderer {
         const px = x * ts;
         const py = y * ts;
         const bar = axis === 'ew';
-        const lx = bar ? px + (ts - thick) / 2 : px;
-        const ly = bar ? py : py + (ts - thick) / 2;
+        const side = g.doorInside(x, y);
+        const lx = bar ? seatLeaf(px, ts, thick, side?.x ?? 0) : px;
+        const ly = bar ? py : seatLeaf(py, ts, thick, side?.y ?? 0);
         const lw = bar ? thick : ts;
         const lh = bar ? ts : thick;
 

@@ -7,7 +7,7 @@ import { dirFromDelta } from '../src/core/types';
  */
 export function takeStep(w: World, step: { x: number; y: number }): boolean {
   if (w.grid.isDoor(step.x, step.y) && !w.grid.isOpenDoor(step.x, step.y)) {
-    if (!w.openAdjacent()) return false;
+    if (!w.workDoor()) return false;
     w.turn++;
     w.advance();
     return true;

@@ -46,7 +46,7 @@ if (!found) {
     if (!g.isWall(outside.x, outside.y)) {
       standAt(w, outside.x, outside.y, door);
       const pos = { x: w.player.x, y: w.player.y };
-      const refused = w.openAdjacent();
+      const refused = w.workDoor();
       check('barred door refuses the open action from the far side', !refused && g.isBarredDoor(door.x, door.y));
       check('refused bar costs nothing and does not move you', w.player.energy === 200 && w.player.x === pos.x && w.player.y === pos.y);
       const bumped = w.move(w.player, w.player.facing);
@@ -56,7 +56,7 @@ if (!found) {
     // Inside: now it should lift.
     standAt(w, inside.x, inside.y, door);
     const pos = { x: w.player.x, y: w.player.y };
-    const lifted = w.openAdjacent();
+    const lifted = w.workDoor();
     check('bar comes off from the inside', lifted && g.isOpenDoor(door.x, door.y));
     check('lifting the bar does not step you through', w.player.x === pos.x && w.player.y === pos.y);
   } else {
@@ -90,7 +90,7 @@ if (plainDoor) {
     'bumping a plain door does not open it',
     !bumped && plain.grid.isClosedDoor(plainDoor.x, plainDoor.y) && p.x === before.x && p.y === before.y,
   );
-  const opened = plain.openAdjacent();
+  const opened = plain.workDoor();
   check('open action swings a plain door without stepping in', opened && plain.grid.isOpenDoor(plainDoor.x, plainDoor.y) && p.x === before.x && p.y === before.y);
 }
 

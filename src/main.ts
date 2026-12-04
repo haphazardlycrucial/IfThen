@@ -610,6 +610,8 @@ window.addEventListener('keydown', (ev) => {
   if (ev.key === '`' || ev.key === '~' || ev.key === '/') {
     ev.preventDefault();
     el.cmd.focus();
+    // The slash opens the bar and starts the command, the way it does in a chat box.
+    if (!el.cmd.value) el.cmd.value = '/';
     return;
   }
 
@@ -716,22 +718,31 @@ function nearbyGoblin() {
 const SPAWN: Record<string, EnemyDef> = { runt: RUNT, thug: THUG, goblin: BRUISER, weaver: WEAVER };
 
 const HELP = [
-  'help · state · rules · why · tags',
-  'spawn <runt|thug|goblin|weaver> [n] · kill · heal · god · reveal',
-  'tp <x> <y> · energy <n> · speed <pct>',
-  'tag <self|nearest> add|remove <tag>',
-  'reset [seed] · explore · stop · door · settings',
-  'style drill|classic|maze|cavern|hub|lattice',
+  'commands start with / — like /state',
+  '/help · /state · /rules · /why · /tags',
+  '/spawn <runt|thug|goblin|weaver> [n] · /kill · /heal · /god · /reveal',
+  '/tp <x> <y> · /energy <n> · /speed <pct>',
+  '/tag <self|nearest> add|remove <tag>',
+  '/reset [seed] · /explore · /stop · /door · /settings',
+  '/style drill|classic|maze|cavern|hub|lattice',
 ];
 
 function runCommand(raw: string): void {
-  const parts = raw.trim().split(/\s+/).filter(Boolean);
+  const text = raw.trim();
+  // The slash is the whole point: a stray word typed into the bar should not seed a new room.
+  if (!text.startsWith('/')) {
+    out('commands start with / — try /help', 'warn');
+    return;
+  }
+  const parts = text.slice(1).split(/\s+/).filter(Boolean);
   const cmd = (parts.shift() ?? '').toLowerCase();
   const a = parts;
+  if (cmd === '') {
+    out('nothing after the slash — try /help', 'warn');
+    return;
+  }
 
   switch (cmd) {
-    case '':
-      break;
     case 'help':
       HELP.forEach((line) => out(line));
       break;

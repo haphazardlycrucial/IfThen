@@ -152,7 +152,7 @@ aside {
 .order .who { min-width: 56px; }
 .order li.you .who { color: var(--mint); font-weight: 600; }
 .order li.them .who { color: var(--amber); }
-.order .when { min-width: 34px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.order .when { min-width: 78px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .order .why { margin-left: auto; color: var(--dim); font-size: 10px; text-align: right; }
 
 #preview .line { color: var(--dim); font-size: 11px; line-height: 1.6; }

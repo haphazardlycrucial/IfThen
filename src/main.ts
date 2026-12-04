@@ -134,18 +134,22 @@ function syncUI(): void {
     upcoming
       .map(({ e, at }, i) => {
         const you = e.faction === 'player';
-        const why = you ? (i === 0 ? 'your move' : 'your next turn') : enemyNote(e);
+        // The question a player actually has is "does this happen before I act again?", so that is
+        // what the column says. The raw clock distance is still on the row for the curious.
+        const nextYou = upcoming.findIndex((f, j) => j > i && f.e.faction === 'player');
+        const when = you ? (i === 0 ? 'now' : 'again') : nextYou === -1 ? 'after you act' : 'before you act';
+        const why = you ? '' : enemyNote(e);
         return (
-          `<li class="${you ? 'you' : 'them'}">` +
+          `<li class="${you ? 'you' : 'them'}" title="${at} clock ticks from now">` +
           `<span class="who">${you ? 'you' : e.name}</span>` +
-          `<span class="when">${at === 0 ? 'now' : `+${at}`}</span>` +
+          `<span class="when">${when}</span>` +
           `<span class="why">${why}</span>` +
           `</li>`
         );
       })
       .join('') +
     '</ol>' +
-    '<div class="note">one action each · +n = clock ticks from now</div>';
+    '<div class="note">top to bottom, in order · "before you act" is before your next turn</div>';
 
   const lines = world.log.slice(-settings.logLines);
   // The window can slide as well as grow, so the stamp is both ends of it.
@@ -215,45 +219,47 @@ function renderPreview(): string {
       );
       const hits = Math.max(1, Math.ceil(target.hp / preview.total));
       rows.push(
-        `<div class="line">Strike: <b>${preview.total}</b>${preview.flanked ? ' from its back' : ''}, so ${target.hp} → <b>${preview.targetHpAfter}</b>` +
+        `<div class="line">Your strike lands <b>${preview.total}</b>${preview.flanked ? ', from behind its guard' : ''}. ` +
           (preview.kill
-            ? ' — <span class="kill">that kills it</span>.'
-            : hits === 2
-              ? ' — <span class="good">one more like that and it dies</span>.'
-              : ` — <span class="good">${hits - 1} more like that and it dies</span>.`) +
+            ? `It has ${target.hp} left, so that kills it.`
+            : `It has ${target.hp} left, so it would be on ${preview.targetHpAfter}. ` +
+              (hits === 2 ? 'One more like that kills it.' : `${hits - 1} more like that kill it.`)) +
           '</div>',
       );
-      if (target.windup)
+      if (target.windup) {
+        const onYou = target.windup.x === p.x && target.windup.y === p.y;
         rows.push(
           `<div class="line hit">${
             target.windup.kind === 'swap'
-              ? 'Already committed: next beat it trades places with you.'
-              : `Already committed: ${target.windup.damage} lands on ${target.windup.x}, ${target.windup.y} next beat.`
+              ? 'It has already committed to trading tiles with you.'
+              : `It is already mid-swing: <b>${target.windup.damage}</b> damage at ${onYou ? 'your tile' : 'the tile you left'}.`
+          } All of that happens on its next turn.</div>`,
+        );
+        if (!onYou) {
+          rows.push(
+            '<div class="line good">You are off that tile now, so it comes to nothing unless you step back onto it.</div>',
+          );
+        }
+      }
+      rows.push(`<div class="line">${seenLine(target)}</div>`);
+      if (counter && !counter.committed) {
+        // A committed swing is already described above; this is what it does when it is just standing there.
+        rows.push(
+          `<div class="line hit">${
+            target.skill === 'swap'
+              ? 'Standing next to it, it trades tiles with you instead of hitting.'
+              : `Standing next to it, it hits you for <b>${counter.damage}</b>.${
+                  counter.damage >= p.hp ? ' <span class="kill">That is enough to kill you.</span>' : ''
+                }`
           }</div>`,
         );
-      rows.push(`<div class="line">${seenLine(target)}</div>`);
-      if (counter?.swap) {
-        rows.push(
-          `<div class="line hit">Next to you it trades tiles instead of hitting${counter.committed ? ', and that is already promised' : ''}.</div>`,
-        );
-      } else if (counter) {
-        rows.push(
-          (counter.committed
-            ? `<div class="line hit">It is already committed to <b>${counter.damage}</b>`
-            : `<div class="line hit">Next to you it hits for <b>${counter.damage}</b>`) +
-            `${
-              counter.damage >= p.hp
-                ? ' — <span class="kill">that is enough to kill you</span>.'
-                : '.'
-            }</div>`,
-        );
-      } else {
+      } else if (!counter) {
         rows.push(`<div class="line">It cannot reach you from where it stands.</div>`);
       }
       const left = Math.max(0, Math.floor(p.energy - preview.cost));
       rows.push(
-        `<div class="line">A strike costs ${preview.cost}, leaving <b>${left}</b>${
-          left < ATTACK.cost ? ' — you would sit out a beat before acting again.' : ' — enough to act again straight away.'
+        `<div class="line">That costs ${preview.cost} tempo, leaving you <b>${left}</b>.${
+          left < ATTACK.cost ? ' The room moves before you act again.' : ' You would have another action in hand.'
         }</div>`,
       );
       return h + rows.join('');

@@ -93,12 +93,18 @@ function syncUI(): void {
     '</div>';
 
   const lines = world.log.slice(-160);
-  const stamp = String(lines[lines.length - 1]?.id ?? 0);
-  if (logBox.childElementCount !== lines.length || logBox.dataset.stamp !== stamp) {
+  // The window can slide as well as grow, so the stamp is both ends of it.
+  const stamp = `${lines[0]?.id ?? 0}:${lines[lines.length - 1]?.id ?? 0}`;
+  if (logBox.dataset.stamp !== stamp) {
     logBox.dataset.stamp = stamp;
-    // The number is the line's own count, so a gap means a line that has scrolled off the list.
+    // The number is the line's own count, so a gap means a line that has scrolled off the list;
+    // the dashes are where one turn of yours and the world's answer to it ends.
     logBox.innerHTML = lines
-      .map((l) => `<div class="${l.tone}"><i>${l.id}</i>${escapeHtml(l.text)}</div>`)
+      .map((l, i) => {
+        const split = i > 0 && lines[i - 1]?.beat !== l.beat;
+        const rule = split ? `<div class="rule">${'-'.repeat(90)}</div>` : '';
+        return `${rule}<div class="${l.tone}"><i>${l.id}</i>${escapeHtml(l.text)}</div>`;
+      })
       .join('');
     logBox.scrollTop = logBox.scrollHeight;
   }

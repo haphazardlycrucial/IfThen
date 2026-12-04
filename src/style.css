@@ -183,6 +183,15 @@ aside {
 #loglines .warn { color: var(--amber); }
 #loglines .debug { color: var(--blue); }
 #loglines .muted { color: #5b6d80; }
+/* Where one turn of yours and the world's answer to it ends. */
+#loglines .rule {
+  margin: 5px 0;
+  color: #22303d;
+  line-height: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  user-select: none;
+}
 
 #consolebar {
   display: flex;

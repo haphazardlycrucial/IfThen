@@ -10,6 +10,12 @@ export interface LogLine {
   id: number;
   text: string;
   tone: Tone;
+  /**
+   * Which turn of yours this line belongs to. Your action and everything the world does about it
+   * share a beat, so the log can bracket them; the number only changes when the turn comes back
+   * to you.
+   */
+  beat: number;
 }
 
 const GRID_W = 128;
@@ -204,6 +210,8 @@ export class World {
   player!: Entity;
   log: LogLine[] = [];
   turn = 0;
+  /** Bumped by the scheduler handing the player its turn; see LogLine.beat. */
+  beat = 0;
   shake = 0;
   gameOver = false;
   /** Bumped whenever anything visible changes, so the renderer can cache its light field. */
@@ -241,6 +249,7 @@ export class World {
     this.nextId = 1;
     this.logSeq = 1;
     this.turn = 0;
+    this.beat = 0;
     this.shake = 0;
     this.gameOver = false;
     this.current = null;
@@ -1733,6 +1742,9 @@ export class World {
       this.current = a;
       if (a === this.player) {
         a.readyAt = 100;
+        // A beat ends the moment the turn comes back to you: everything logged between two
+        // handovers is one action of yours and the world's answer to it.
+        this.beat++;
         return;
       }
       if (!a.alive) continue;
@@ -1835,7 +1847,7 @@ export class World {
   // ---------------------------------------------------------------- log
 
   logLine(text: string, tone: Tone = 'info'): void {
-    this.log.push({ id: this.logSeq++, text, tone });
+    this.log.push({ id: this.logSeq++, text, tone, beat: this.beat });
     if (this.log.length > 300) this.log.splice(0, this.log.length - 300);
   }
 

@@ -915,6 +915,8 @@ el.cmd.addEventListener('keydown', (ev) => {
     el.cmd.value = '';
     out(`› ${value}`, 'muted');
     runCommand(value);
+    // One command and the bar gets out of the way: the keys belong to the delver again.
+    el.cmd.blur();
     ev.preventDefault();
   }
 });

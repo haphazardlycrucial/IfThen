@@ -171,7 +171,7 @@ function renderPreview(): string {
     return h + `<div class="line">${hover.x}, ${hover.y} — too far to step</div>`;
   }
 
-  return h + '<div class="line">hover a tile to see the odds</div>' + '<div class="line">walk into a body: heavier is a strike, lighter is a shove</div>' + '<div class="line">shift+direction or click strikes whatever is next to you</div>';
+  return h + '<div class="line">hover a tile to see the odds</div>' + '<div class="line">walk into a body: heavier is a strike, lighter is a shove</div>' +     '<div class="line">shift+direction, or click a body beside you, to strike</div>';
 }
 
 function escapeHtml(s: string): string {
@@ -385,29 +385,20 @@ el.canvas.addEventListener('mouseleave', () => {
   syncUI();
 });
 
+// The mouse reads the board (on hover) and hits a body you clicked on. It never walks you
+// anywhere: one tile of aiming error used to be a turn spent in the wrong direction.
 el.canvas.addEventListener('click', (ev) => {
   if (!world.canPlayerAct()) return;
   const t = renderer.tileAt(ev.clientX, ev.clientY);
   const target = world.actorAt(t.x, t.y);
   if (target && target.faction !== 'player') {
-    // Clicking a body means hit it. Walking into one is the weight rule, not this.
+    // Clicking a body means hit it. Walking into one is the weight rule, and that is the keys' job.
     if (Math.max(Math.abs(target.x - world.player.x), Math.abs(target.y - world.player.y)) <= 1) {
       if (world.attack(world.player, target)) afterPlayerAction();
       else syncUI();
       return;
     }
   }
-  const dx = t.x - world.player.x;
-  const dy = t.y - world.player.y;
-  if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1 && (dx !== 0 || dy !== 0)) {
-    const step = world.stepToward(world.player, t.x, t.y);
-    if (step && step.x === t.x && step.y === t.y && world.moveTo(world.player, t.x, t.y, step.dir)) {
-      afterPlayerAction();
-    }
-    return;
-  }
-  const step = world.stepToward(world.player, t.x, t.y);
-  if (step && world.moveTo(world.player, step.x, step.y, step.dir)) afterPlayerAction();
 });
 
 // ------------------------------------------------------------------ debug console

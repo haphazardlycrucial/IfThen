@@ -94,6 +94,82 @@ if (plainDoor) {
   check('open action swings a plain door without stepping in', opened && plain.grid.isOpenDoor(plainDoor.x, plainDoor.y) && p.x === before.x && p.y === before.y);
 }
 
+// Walk through a door and shut it behind you — the ordinary thing to do after a door, and the one
+// that reads as broken if F only reaches forwards.
+function refill(w: World): void {
+  w.current = w.player;
+  w.player.energy = 200;
+  w.player.readyAt = 100;
+}
+
+const walk = new World(31, 'classic');
+let walkDoor: { x: number; y: number; dx: number; dy: number } | null = null;
+for (let y = 1; y < walk.grid.h - 1 && !walkDoor; y++) {
+  for (let x = 1; x < walk.grid.w - 1 && !walkDoor; x++) {
+    if (!walk.grid.isClosedDoor(x, y)) continue;
+    const [dx, dy] = walk.grid.doorAt(x, y) === 'ew' ? [1, 0] : [0, 1];
+    const a = { x: x - dx, y: y - dy };
+    const b = { x: x + dx, y: y + dy };
+    if (walk.grid.isWall(a.x, a.y) || walk.grid.isWall(b.x, b.y)) continue;
+    // One leaf only: a pair would make "the door I am standing in" ambiguous for the test.
+    if ([[1, 0], [-1, 0], [0, 1], [0, -1]].some(([ex, ey]) => walk.grid.isDoor(x + ex, y + ey))) continue;
+    walkDoor = { x, y, dx, dy };
+  }
+}
+
+if (!walkDoor) {
+  check('a door with floor on both sides exists', false);
+} else {
+  const { x, y, dx, dy } = walkDoor;
+  const g = walk.grid;
+  const near = { x: x - dx, y: y - dy };
+  const far = { x: x + dx, y: y + dy };
+  const through = dirFromDelta(x - near.x, y - near.y)!;
+
+  standAt(walk, near.x, near.y, { x, y });
+  check('walk-through: F opens the door from the near side', walk.workDoor() && g.isOpenDoor(x, y));
+
+  refill(walk);
+  check(
+    'walk-through: step onto the threshold',
+    walk.move(walk.player, through) && walk.player.x === x && walk.player.y === y,
+  );
+
+  refill(walk);
+  check(
+    'walk-through: step out the far side',
+    walk.move(walk.player, through) && walk.player.x === far.x && walk.player.y === far.y,
+  );
+
+  refill(walk);
+  check('walk-through: F shuts it from the far side', walk.workDoor() && g.isClosedDoor(x, y));
+  check('walk-through: shutting it leaves you where you stood', walk.player.x === far.x && walk.player.y === far.y);
+  check('walk-through: the shut door is opaque and solid again', g.blocksSight(x, y));
+
+  standAt(walk, near.x, near.y, { x, y });
+  check('walk-through: the near side reopens it', walk.workDoor() && g.isOpenDoor(x, y));
+
+  // Standing in the doorway is the case that reads as "I can't shut it from where I am".
+  refill(walk);
+  walk.player.x = x;
+  walk.player.y = y;
+  walk.player.facing = through;
+  walk.refresh();
+  const shutFromInside = walk.workDoor();
+  check(
+    'standing in the doorway: F shuts it and steps you off the threshold',
+    shutFromInside &&
+      g.isClosedDoor(x, y) &&
+      !(walk.player.x === x && walk.player.y === y) &&
+      !g.isWall(walk.player.x, walk.player.y) &&
+      !g.isDoor(walk.player.x, walk.player.y),
+  );
+  check(
+    'standing in the doorway: you are back on the side you came from',
+    walk.player.x === near.x && walk.player.y === near.y,
+  );
+}
+
 function audit(style: DungeonStyle): { doors: number; singles: number; pairs: number; barred: number; bad: number; notes: string[]; coverage: number } {
   let doors = 0;
   let singles = 0;

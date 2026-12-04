@@ -43,25 +43,37 @@ export class Scheduler {
     return null;
   }
 
-  /** Rough "who acts next" projection for the HUD. Assumes a 100-cost action each. */
-  peek(count: number): Entity[] {
+  /**
+   * Who acts next, and how much clock passes before they do — the same walk `next()` makes, run on
+   * copies. One assumption is stated rather than hidden: after acting, each actor spends a
+   * standard 100, so a creature banking a 200-cost commitment shows up sooner here than it will.
+   */
+  forecast(count: number): Array<{ e: Entity; at: number }> {
     const sim = this.actors.filter((a) => a.alive).map((e) => ({ e, energy: e.energy }));
-    const out: Entity[] = [];
+    const out: Array<{ e: Entity; at: number }> = [];
+    let clock = 0;
+
     for (let k = 0; k < count; k++) {
-      let guard = 0;
-      while (guard++ < MAX_SUBTICKS) {
+      for (let guard = 0; guard <= MAX_SUBTICKS; guard++) {
         const ready = sim
           .filter((s) => s.energy >= Math.max(MIN_COST, s.e.readyAt))
           .sort((a, b) => b.energy - a.energy || a.e.id - b.e.id);
         if (ready.length > 0) {
-          const r = ready[0];
-          out.push(r.e);
-          r.energy -= 100;
+          out.push({ e: ready[0].e, at: clock });
+          ready[0].energy -= 100;
           break;
         }
-        for (const s of sim) s.energy = Math.min(MAX_ENERGY, s.energy + Math.max(1, Math.floor(s.e.speed / GRANT_DIVISOR)));
+        clock++;
+        for (const s of sim) {
+          s.energy = Math.min(MAX_ENERGY, s.energy + Math.max(1, Math.floor(s.e.speed / GRANT_DIVISOR)));
+        }
       }
     }
     return out;
+  }
+
+  /** Rough "who acts next" projection for the HUD. Assumes a 100-cost action each. */
+  peek(count: number): Entity[] {
+    return this.forecast(count).map((f) => f.e);
   }
 }

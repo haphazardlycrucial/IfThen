@@ -22,7 +22,7 @@ import {
   type Settings,
 } from './core/save';
 import { Renderer } from './ui/render';
-import { DIR_VECTORS, dirFromDelta, type Dir } from './core/types';
+import { DIR_VECTORS, dirFromDelta, type Dir, type Entity } from './core/types';
 import { planExplore } from './core/autoexplore';
 import { TAG_DEFS } from './core/tags';
 
@@ -103,29 +103,49 @@ function syncUI(): void {
 
   const p = world.player;
   const hpPct = Math.max(0, (p.hp / p.maxHp) * 100);
-  const enPct = Math.min(100, (p.energy / 200) * 100);
-  const canHit = world.canAttack();
+  const bank = Math.floor(p.energy);
+  // Tempo is a bank, not a clock: 200 is the ceiling, 100 is one action, and the notch in the bar
+  // is that price. The sentence under it is the part that says what the number means right now.
+  const enPct = Math.min(100, (bank / 200) * 100);
+  const tempoLine =
+    !p.alive || world.gameOver
+      ? 'The run is over.'
+      : bank < ATTACK.cost
+        ? `${ATTACK.cost - bank} tempo short of a turn. Holding banks 50 and lets the room move.`
+        : 'Your turn. A step or a strike costs 100.';
 
   el.vitals.innerHTML = `
     <h4>You</h4>
     <div class="row"><span>vitality</span><span>${p.hp} / ${p.maxHp}</span></div>
     <div class="bar hp ${hpPct < 40 ? 'low' : ''}"><i style="width:${hpPct}%"></i></div>
-    <div class="row"><span>tempo</span><span>${Math.floor(p.energy)} / 200</span></div>
-    <div class="bar energy"><i style="width:${enPct}%"></i></div>
-    <div class="row"><span>attack</span><span style="color:${canHit ? '#d6e2ee' : '#ff6b5d'}">${ATTACK.label} · ${ATTACK.damage} for ${ATTACK.cost}</span></div>
+    <div class="row"><span>tempo</span><span>${bank} banked</span></div>
+    <div class="bar energy"><i style="width:${enPct}%"></i><em style="left:50%"></em></div>
+    <div class="note">${tempoLine}</div>
+    <div class="row"><span>your hit</span><span>${ATTACK.damage} for ${ATTACK.cost}</span></div>
     <div class="row"><span>facing</span><span>${p.facing.toUpperCase()}</span></div>
   `;
 
   el.preview.innerHTML = renderPreview();
 
-  const upcoming = world.scheduler.peek(7);
+  const upcoming = world.scheduler.forecast(6);
   el.timeline.innerHTML =
-    '<h4>Next up <span style="color:#3f4f5e">(tempo order)</span></h4>' +
-    '<div class="timeline">' +
+    '<h4>What happens next</h4>' +
+    '<ol class="order">' +
     upcoming
-      .map((e) => `<span class="tick ${e.faction === 'player' ? 'player' : 'enemy'}">${e.faction === 'player' ? 'you' : e.name}</span>`)
+      .map(({ e, at }, i) => {
+        const you = e.faction === 'player';
+        const why = you ? (i === 0 ? 'your move' : 'your next turn') : enemyNote(e);
+        return (
+          `<li class="${you ? 'you' : 'them'}">` +
+          `<span class="who">${you ? 'you' : e.name}</span>` +
+          `<span class="when">${at === 0 ? 'now' : `+${at}`}</span>` +
+          `<span class="why">${why}</span>` +
+          `</li>`
+        );
+      })
       .join('') +
-    '</div>';
+    '</ol>' +
+    '<div class="note">one action each · +n = clock ticks from now</div>';
 
   const lines = world.log.slice(-settings.logLines);
   // The window can slide as well as grow, so the stamp is both ends of it.
@@ -157,14 +177,17 @@ function renderPreview(): string {
   const h = '<h4>Preview</h4>';
 
   if (!world.canPlayerAct()) {
-    return h + `<div class="line">${world.gameOver ? 'The room is still.' : 'Waiting on the world…'}</div>`;
+    return (
+      h +
+      `<div class="line">${world.gameOver ? 'You are dead. Press R for a new room.' : 'The room is taking its turn.'}</div>`
+    );
   }
 
   if (!world.canAttack()) {
     return (
       h +
-      `<div class="line"><b>${ATTACK.label}</b> costs ${ATTACK.cost}; you have ${Math.floor(p.energy)}.</div>` +
-      `<div class="line">hold <kbd>space</kbd> to bank 50 tempo and let the room move</div>`
+      `<div class="line">Acting costs <b>${ATTACK.cost}</b> tempo and you have <b>${Math.floor(p.energy)}</b>.</div>` +
+      `<div class="line">Hold <kbd>space</kbd> to bank 50 and let the room take a beat without you.</div>`
     );
   }
 
@@ -175,55 +198,128 @@ function renderPreview(): string {
       const counter = world.counterOf(target);
       const rows: string[] = [];
       const room = world.shoveRoom(p, target);
-      const weight =
-        target.mass > p.mass ? 'heavier than you' : target.mass < p.mass ? 'lighter than you' : 'your weight';
+      const heavier = target.mass > p.mass;
       rows.push(
-        `<div class="line"><b>${weight}</b> — ${
-          target.mass > p.mass ? 'a bump is a strike' : room ? 'a bump shoves it a tile' : 'no floor behind it, so a bump strikes'
+        `<div class="line"><b>${target.name}</b> — ${
+          heavier ? 'heavier than you' : target.mass < p.mass ? 'lighter than you' : 'the same weight as you'
+        }, ${target.hp} of ${target.maxHp} left.</div>`,
+      );
+      rows.push(
+        `<div class="line">${
+          heavier
+            ? 'Walking into it is a strike, not a step.'
+            : room
+              ? 'Walking into it shoves it a tile back and you take its place.'
+              : 'No floor behind it, so walking into it is a strike.'
         }</div>`,
       );
-      rows.push(`<div class="line"><b>${ATTACK.label}</b> · ${preview.cost} tempo</div>`);
+      const hits = Math.max(1, Math.ceil(target.hp / preview.total));
       rows.push(
-        `<div class="line">${target.name} ${target.hp} → <b>${preview.targetHpAfter}</b> ${preview.kill ? '<span class="kill">(dies)</span>' : `(−${preview.total})`}</div>`,
+        `<div class="line">Strike: <b>${preview.total}</b>${preview.flanked ? ' from its back' : ''}, so ${target.hp} → <b>${preview.targetHpAfter}</b>` +
+          (preview.kill
+            ? ' — <span class="kill">that kills it</span>.'
+            : hits === 2
+              ? ' — <span class="good">one more like that and it dies</span>.'
+              : ` — <span class="good">${hits - 1} more like that and it dies</span>.`) +
+          '</div>',
       );
-      if (preview.flanked) rows.push(`<div class="line good">outside its guard: +${preview.bonus}</div>`);
       if (target.windup)
         rows.push(
-          `<div class="line hit">committed — ${
+          `<div class="line hit">${
             target.windup.kind === 'swap'
-              ? 'it will trade places with you next turn'
-              : `${target.windup.damage} lands on ${target.windup.x}, ${target.windup.y} next turn`
+              ? 'Already committed: next beat it trades places with you.'
+              : `Already committed: ${target.windup.damage} lands on ${target.windup.x}, ${target.windup.y} next beat.`
           }</div>`,
         );
-      rows.push(
-        `<div class="line">it is <b>${target.perception}</b>${target.perception === 'unaware' ? ' — it has not seen you' : ''}</div>`,
-      );
-      if (counter)
+      rows.push(`<div class="line">${seenLine(target)}</div>`);
+      if (counter?.swap) {
         rows.push(
-          (counter.swap
-            ? `<div class="line">it answers with a <span class="hit">trade of tiles</span> for ${counter.cost} tempo`
-            : `<div class="line">it answers with <span class="hit">${counter.damage}</span> for ${counter.cost} tempo`) +
-            `${counter.committed ? ' — already promised to that tile' : ''}</div>`,
+          `<div class="line hit">Next to you it trades tiles instead of hitting${counter.committed ? ', and that is already promised' : ''}.</div>`,
         );
-      else rows.push(`<div class="line">out of its reach right now</div>`);
-      rows.push(`<div class="line">tempo after: <b>${Math.max(0, Math.floor(p.energy - preview.cost))}</b></div>`);
+      } else if (counter) {
+        rows.push(
+          (counter.committed
+            ? `<div class="line hit">It is already committed to <b>${counter.damage}</b>`
+            : `<div class="line hit">Next to you it hits for <b>${counter.damage}</b>`) +
+            `${
+              counter.damage >= p.hp
+                ? ' — <span class="kill">that is enough to kill you</span>.'
+                : '.'
+            }</div>`,
+        );
+      } else {
+        rows.push(`<div class="line">It cannot reach you from where it stands.</div>`);
+      }
+      const left = Math.max(0, Math.floor(p.energy - preview.cost));
+      rows.push(
+        `<div class="line">A strike costs ${preview.cost}, leaving <b>${left}</b>${
+          left < ATTACK.cost ? ' — you would sit out a beat before acting again.' : ' — enough to act again straight away.'
+        }</div>`,
+      );
       return h + rows.join('');
     }
 
     const dx = hover.x - p.x;
     const dy = hover.y - p.y;
+    const g = world.grid;
     if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) {
-      if (world.grid.isWall(hover.x, hover.y)) return h + '<div class="line">solid wall</div>';
+      if (g.isWall(hover.x, hover.y)) return h + '<div class="line">Solid rock. Nothing here to do.</div>';
+      if (g.isDoor(hover.x, hover.y)) {
+        const shut = !g.isOpenDoor(hover.x, hover.y);
+        const barred = g.isBarredDoor(hover.x, hover.y);
+        return (
+          h +
+          `<div class="line">A <b>${barred ? 'barred' : shut ? 'shut' : 'open'}</b> door.</div>` +
+          `<div class="line">${
+            barred
+              ? 'The bar is on the far side, so you cannot lift it from here.'
+              : `<kbd>F</kbd> ${shut ? 'opens' : 'closes'} it for 100 tempo and moves nothing.`
+          }</div>`
+        );
+      }
+      const left = Math.max(0, Math.floor(p.energy - 100));
       return (
         h +
-        `<div class="line">step → <b>${hover.x}, ${hover.y}</b> · 100 tempo</div>` +
-        `<div class="line">tempo after: <b>${Math.max(0, Math.floor(p.energy - 100))}</b></div>`
+        `<div class="line">Empty floor. A step costs <b>100</b>, leaving <b>${left}</b>.</div>` +
+        `<div class="line">${
+          left >= ATTACK.cost
+            ? 'You would still have a turn in hand.'
+            : `That leaves you under the price of an action, so the room moves until you are back to ${ATTACK.cost}.`
+        }</div>`
       );
     }
-    return h + `<div class="line">${hover.x}, ${hover.y} — too far to step</div>`;
+    return h + `<div class="line">${Math.max(Math.abs(dx), Math.abs(dy))} tiles away — out of reach this turn.</div>`;
   }
 
-  return h + '<div class="line">hover a tile to see the odds</div>' + '<div class="line">walk into a body: heavier is a strike, lighter is a shove</div>' +     '<div class="line">shift+direction, or click a body beside you, to strike</div>';
+  return (
+    h +
+    '<div class="line">Hover any tile to see what it costs and who is on it.</div>' +
+    '<div class="line">Walking into a body is the weight rule: heavier is a strike, lighter is a shove.</div>' +
+    '<div class="line"><kbd>shift</kbd>+direction, or a click, strikes without walking.</div>'
+  );
+}
+
+/** What a creature is doing, in words rather than a state name. */
+function seenLine(t: Entity): string {
+  switch (t.perception) {
+    case 'unaware':
+      return 'It has not noticed you.';
+    case 'suspicious':
+      return 'It is looking around, but not for you.';
+    case 'tracking':
+      return 'It is following your trail to where it last saw you.';
+    default:
+      return 'It is watching you.';
+  }
+}
+
+/** The same thing, one line shorter, for the turn list. */
+function enemyNote(e: Entity): string {
+  if (e.windup) return e.windup.kind === 'swap' ? 'committed to a trade' : `committed: ${e.windup.damage}`;
+  if (e.perception === 'engaged') return 'coming at you';
+  if (e.perception === 'tracking') return 'on your trail';
+  if (e.perception === 'suspicious') return 'uneasy';
+  return 'has not seen you';
 }
 
 function escapeHtml(s: string): string {

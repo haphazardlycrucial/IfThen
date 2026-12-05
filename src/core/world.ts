@@ -3,6 +3,7 @@ import { Scheduler, MIN_COST } from './scheduler';
 import { Bus } from './bus';
 import { Rng } from './rng';
 import {
+  DIR_NAMES,
   DIR_VECTORS,
   dirFromDelta,
   inFrontArc,
@@ -325,6 +326,11 @@ export class World {
   version = 0;
   current: Entity | null = null;
   debug = { god: false, reveal: false };
+  /**
+   * Set while something else is walking the delver and reports the walk itself. Auto-explore would
+   * otherwise write a line per tile, which buries the world's answer to the turn.
+   */
+  quietSteps = false;
 
   private nextId = 1;
   private logSeq = 1;
@@ -361,6 +367,7 @@ export class World {
     this.gameOver = false;
     this.current = null;
     this.debug = { god: false, reveal: false };
+    this.quietSteps = false;
     this.registerRules();
     this.build();
   }
@@ -1466,6 +1473,15 @@ export class World {
     e.facing = dir;
     this.spend(e, 100);
     this.bus.emit('moved', e, undefined, { x, y });
+    // Every step is logged so the log reads as a trace of the turn: yours in a quieter tone, a
+    // creature's only when it lands on lit ground, because the log is allowed to say what the map
+    // shows you and nothing else. A walk driven by auto-explore is exempt — it reports itself in
+    // one line when it stops, and one line per tile would bury everything else.
+    if (e !== this.player) {
+      if (this.grid.isVisible(x, y)) this.logLine(`${this.The(e)} steps ${DIR_NAMES[dir]}.`);
+    } else if (!this.quietSteps) {
+      this.logLine(`You step ${DIR_NAMES[dir]}.`, 'muted');
+    }
     this.settle();
     return true;
   }

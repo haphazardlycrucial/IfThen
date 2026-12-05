@@ -68,7 +68,12 @@ function queueSave(): void {
 
 /** One tile per tick, slow enough to watch and to interrupt. Paced by `settings.autoStepMs`. */
 /** Driven by its own timer, not the render loop: stepping must not depend on frames being drawn. */
-const auto: { on: boolean; timer: number | null } = { on: false, timer: null };
+const auto: { on: boolean; timer: number | null; steps: number; startedAt: number } = {
+  on: false,
+  timer: null,
+  steps: 0,
+  startedAt: 0,
+};
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
@@ -561,9 +566,19 @@ function startAuto(): void {
     return;
   }
   auto.on = true;
+  auto.steps = 0;
+  auto.startedAt = Date.now();
   world.logLine('Auto-exploring — any key takes the hand back.', 'muted');
   scheduleAuto();
   syncUI();
+}
+
+/** Seconds while the walk is short, minutes and seconds once it is not — 143.7 s reads badly. */
+function elapsed(seconds: number): string {
+  if (seconds < 60) return `${seconds.toFixed(1)} s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  return `${minutes} m ${rest} s`;
 }
 
 function stopAuto(reason?: string): void {
@@ -574,6 +589,10 @@ function stopAuto(reason?: string): void {
     auto.timer = null;
   }
   if (reason) world.logLine(reason, 'muted');
+  // The run is reported as one line where it used to be one line per tile: how far it walked and
+  // how long it held the hand, so a run is a fact you can read back rather than a scroll to count.
+  const tiles = auto.steps === 1 ? '1 tile' : `${auto.steps} tiles`;
+  world.logLine(`Auto-explored ${tiles} in ${elapsed((Date.now() - auto.startedAt) / 1000)}.`, 'muted');
   syncUI();
 }
 
@@ -605,7 +624,12 @@ function autoStep(): void {
   const hpBefore = world.player.hp;
   const tagsBefore = [...world.player.tags].sort().join(',');
 
-  if (!world.move(world.player, dir)) return stopAuto('Auto-explore stopped — the way is blocked.');
+  // The walk is silent tile by tile: stopAuto writes the one line that stands for all of it.
+  world.quietSteps = true;
+  const stepped = world.move(world.player, dir);
+  world.quietSteps = false;
+  if (!stepped) return stopAuto('Auto-explore stopped — the way is blocked.');
+  auto.steps++;
   afterPlayerAction();
 
   if (world.player.hp < hpBefore) return stopAuto('Auto-explore stopped — you are hit.');

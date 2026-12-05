@@ -16,6 +16,18 @@ export const DIR_VECTORS: Record<Dir, { dx: number; dy: number }> = {
   nw: { dx: -1, dy: -1 },
 };
 
+/** The direction as the log would say it. */
+export const DIR_NAMES: Record<Dir, string> = {
+  n: 'north',
+  ne: 'north-east',
+  e: 'east',
+  se: 'south-east',
+  s: 'south',
+  sw: 'south-west',
+  w: 'west',
+  nw: 'north-west',
+};
+
 export function dirFromDelta(dx: number, dy: number): Dir | null {
   const sx = Math.sign(dx);
   const sy = Math.sign(dy);

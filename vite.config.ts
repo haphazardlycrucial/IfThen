@@ -67,4 +67,24 @@ function saveFileMirror(): Plugin {
   };
 }
 
-export default defineConfig({ plugins: [saveFileMirror()] });
+/**
+ * Vite answers 403 to any request whose Host header it does not recognise, and under a hosted
+ * preview the browser reaches the dev server through a proxy hostname that is different on every
+ * machine. Allow the proxy domains instead of pinned hostnames so `npm run dev` works as-is; an
+ * exact hostname can still be added with DELVER_ALLOWED_HOSTS (or Vite's own
+ * __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS), comma- or space-separated.
+ */
+const PREVIEW_HOST_SUFFIXES = ['.freebuff.site', '.agent37.app'];
+
+function previewHosts(): string[] {
+  const fromEnv = [process.env.DELVER_ALLOWED_HOSTS, process.env.__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS]
+    .flatMap((value) => (value ?? '').split(/[,\s]+/))
+    .filter(Boolean);
+  return [...PREVIEW_HOST_SUFFIXES, ...fromEnv];
+}
+
+export default defineConfig({
+  // The preview's browser hits this machine from outside, so the default loopback bind is useless here.
+  server: { host: '0.0.0.0', allowedHosts: previewHosts() },
+  plugins: [saveFileMirror()],
+});
